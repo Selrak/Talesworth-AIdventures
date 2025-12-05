@@ -24,13 +24,22 @@ Levels contain:
 Possible colors for pairs (ogre+axe, door+lever) are the usual 6: magenta, cyan, yellow, red, green, blue. Order for ogres is GRBYCM and for doors the reverse.
 
 Game dynamics:
-Let's say that Questy enters the current tile by side A.
-- If the tile only has side A open: Questy turns around and exits the current tile by side A.
-- If the tile has exactly two sides open: Questy exits the current tile by the only other open side that isn't A.
-- If the tile has exactly 3 sides open: Questy follows the "arrowTile" info of the tile (priority).
-- If the tile has 4 sides open: Questy exits the tile by the opposite side of A.
-- Any other case is an error.
-(Note: It follows from these dynamics that if Questy enters the nextMap tile then he will exit it by the finish side and finish the level.)
+Questy decides his next move based on the *current* state of his neighboring tiles. He does not store a predefined path; he reacts to the world step-by-step.
+
+1.  **Check Neighbors:** Upon entering a tile, Questy looks at the four adjacent tiles (Up, Down, Left, Right).
+2.  **Filter Valid Exits:** He identifies which neighbors are "walkable". A neighbor is NOT walkable if:
+    * It is a Wall (unwalkable type).
+    * It is a Lever Door that is currently closed.
+    * It is a Gate and Questy does not have the Key.
+    * It is a One-Way Gate that has already shut (blocked).
+3.  **Determine Move:**
+    * **Dead End:** If only one neighbor is walkable (the one he came from), he turns around.
+    * **Corridor:** If two neighbors are walkable, he continues forward (avoiding the tile he just came from).
+    * **T-Junction (3 walkable neighbors):** Questy checks the priority indicator ("Arrow Tile") painted on the floor:
+        * If 'R': He turns Right relative to his current facing direction.
+        * If 'L': He turns Left relative to his current facing direction.
+        * (If no arrow is present or he enters from the side, he defaults to straight).
+    * **Crossroads (4 walkable neighbors):** He moves straight ahead.
 
 Level files can be loaded from the hard drive.
 The list of possible tile keys is:

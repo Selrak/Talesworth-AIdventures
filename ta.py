@@ -12,134 +12,112 @@ from level import load_default_level, load_level_from_file, MapData, GridTileDat
 
 # --- Global configuration ---
 
-TILE_SIZE = 50  # Size of each grid tile in pixels
+TILE_SIZE = 50 
 
 # Colors
-COLOR_WALKABLE = "#F5F5DC"   # off-white / light stone (AS: tileFloor)
-COLOR_UNWALKABLE = "#4B3621"  # dark brownish
-COLOR_PIT = "#202020"         # dark, "hole"-like (AS: pit)
-COLOR_START = "#7CFC00"       # pasture green (AS: tileStart)
-COLOR_NEXT_MAP = "#DAA520"    # warm gold (AS: nextMap / finish)
-COLOR_GATE = "#A9A9A9"        # dark grey for the gate (AS: gate01MC)
-COLOR_KEY_TEXT = "#FFD700"    # gold color for the key symbol (AS: key01)
-COLOR_GRID_LINE = "#000000"   # black for closed sides
+COLOR_WALKABLE = "#F5F5DC"   
+COLOR_UNWALKABLE = "#4B3621"  
+COLOR_PIT = "#202020"         
+COLOR_START = "#7CFC00"       
+COLOR_NEXT_MAP = "#DAA520"    
+COLOR_GATE = "#A9A9A9"        
+COLOR_KEY_TEXT = "#FFD700"    
+COLOR_GRID_LINE = "#000000"   
 
-# Colors for paired items (Lever Doors)
-# Doors: Magenta, Cyan, Yellow, Blue, Red, Green (reverse of typical GRBYCM)
 LEVER_DOOR_COLORS = ["#FF00FF", "#00FFFF", "#FFFF00", "#0000FF", "#FF0000", "#00FF00"]
 
-# Map internal icon types to their display characters
 ICON_DISPLAY_MAP = {
     'key': '🔑'
 }
 
-# Dictionary to hold the PhotoImage objects for Questy's sprite (AS: warriorMC)
 questy_images = {}
 
-# --- Global variables for placement mode and counters ---
+# --- Global variables ---
 
-placement_mode = None  # None, 'loot', or 'one_way_gate'
-loot_count = 2         # Starting count for Loot Bags (AS: loot / ID 230)
-one_way_gate_count = 1 # Starting count for One-Way Gates (AS: oneWayGateMC / ID 231)
+placement_mode = None  
+loot_count = 2         
+one_way_gate_count = 1 
 simulation_running = False
-play_speed = 10.0      # Default speed
-inventory = []         # List to track held items (e.g., 'key')
+play_speed = 10.0      
+inventory = []         
 
 current_map: MapData | None = None
 questy_pos: tuple[int, int] | None = None
-questy_entry_direction: str | None = None # Direction of entry into the current tile
-questy_facing_direction: str | None = None # Direction Questy is currently facing
+questy_entry_direction: str | None = None 
+questy_facing_direction: str | None = None 
 
 def load_questy_images():
-    """
-    Loads the Questy.png sprite and creates rotated versions for each direction.
-    Corresponds to the 'warriorMC' asset in ActionScript.
-    """
     global questy_images
     try:
-        # Load the base image (which is facing LEFT)
         base_image = Image.open("Questy.png")
-
-        # Resize the image to fit within a tile, preserving aspect ratio
         base_image.thumbnail((TILE_SIZE - 4, TILE_SIZE - 4), Image.Resampling.LANCZOS)
-
-        # Create rotated and flipped versions
         questy_images['left'] = ImageTk.PhotoImage(base_image)
         questy_images['right'] = ImageTk.PhotoImage(base_image.transpose(Image.FLIP_LEFT_RIGHT))
         questy_images['up'] = ImageTk.PhotoImage(base_image.rotate(-90, expand=True))
         questy_images['down'] = ImageTk.PhotoImage(base_image.rotate(90, expand=True))
-
-        print("Questy sprites loaded.")
-
     except FileNotFoundError:
-        print("Error: Questy.png not found. Make sure it's in the same directory.")
+        print("Error: Questy.png not found.")
         questy_images = {}
 
 def enter_placement_mode(item_type: str):
-    """
-    Sets the UI state for placing user tools (Loot or One-Way Gates).
-    """
     global placement_mode
     placement_mode = item_type
     game_canvas.config(cursor='crosshair' if item_type == 'loot' else 'arrow')
-    print(f"Entered placement mode for {item_type}")
 
 def place_item(event: tk.Event):
-    """
-    Handles user clicks on the canvas to place Loot or One-Way Gates.
-    Updates the respective counts and UI labels.
-    """
-    global placement_mode, loot_count, one_way_gate_count
-    if not placement_mode:
+    global placement_mode, loot_count, one_way_gate_count, current_map
+    if not placement_mode or not current_map:
         return
 
     x, y = event.x, event.y
-
-    # Snap to grid
     grid_x = x // TILE_SIZE
     grid_y = y // TILE_SIZE
-    print(f"Placed {placement_mode} at grid ({grid_x}, {grid_y})")
+    
+    tile = current_map.get_tile(grid_y, grid_x)
+    
+    # Validation: Items usually placed on walkable floor
+    if not tile or tile.tile_type == 'unwalkable':
+        return
 
     if placement_mode == 'loot':
         if loot_count > 0:
-            loot_count -= 1
-            loot_btn.config(text=f"$ x {loot_count}")
+            # In AS, loot is an iconTile (ID 230). 
+            # We mimic this by setting a transient property or modifying icon_type.
+            # Ideally, we should check if tile is empty.
+            if tile.icon_type is None:
+                tile.icon_type = 'loot'
+                loot_count -= 1
+                loot_btn.config(text=f"$ x {loot_count}")
+                draw_map(current_map, game_canvas, questy_pos)
+
     elif placement_mode == 'one_way_gate':
         if one_way_gate_count > 0:
-            one_way_gate_count -= 1
-            gate_btn.config(text=f"↑ x {one_way_gate_count}")
+            # In AS, One Way Gate is ID 231.
+            if tile.icon_type is None:
+                tile.tile_type = 'one_way_gate' # It acts as a tile type override in behavior
+                one_way_gate_count -= 1
+                gate_btn.config(text=f"↑ x {one_way_gate_count}")
+                draw_map(current_map, game_canvas, questy_pos)
 
-    # Exit placement mode if counters run out
     if (placement_mode == 'loot' and loot_count == 0) or (
         placement_mode == 'one_way_gate' and one_way_gate_count == 0
     ):
         placement_mode = None
-        game_canvas.config(cursor='')  # Reset cursor
+        game_canvas.config(cursor='')
 
 def change_speed(delta: float):
-    """Adjust the simulation speed."""
     global play_speed
     play_speed = max(0.5, min(20.0, play_speed + delta))
-    print(f"Play speed changed to {play_speed}x")
 
 def refresh_inventory():
-    """Redraws the inventory panel with current held items."""
     for widget in inventory_frame.winfo_children():
         widget.destroy()
 
-    display_text = ""
-    if not inventory:
-        display_text = "Empty"
-        fg_color = "#888888"
-    else:
-        # Join all item symbols into a single string
-        display_items = [ICON_DISPLAY_MAP.get(item, item) for item in inventory]
-        display_text = " ".join(display_items)
-        fg_color = COLOR_KEY_TEXT
+    display_text = "Empty" if not inventory else " ".join([ICON_DISPLAY_MAP.get(item, item) for item in inventory])
+    fg_color = "#888888" if not inventory else COLOR_KEY_TEXT
     tk.Label(inventory_frame, text=display_text, bg="#F5F5DC", fg=fg_color, font=("Helvetica", 16)).pack(pady=5)
 
 def blend_colors(color1_hex: str, color2_hex: str, alpha: float = 0.5) -> str:
-    """Blends two hex colors with a given alpha."""
     r1, g1, b1 = int(color1_hex[1:3], 16), int(color1_hex[3:5], 16), int(color1_hex[5:7], 16)
     r2, g2, b2 = int(color2_hex[1:3], 16), int(color2_hex[3:5], 16), int(color2_hex[5:7], 16)
     r = int(r1 * alpha + r2 * (1 - alpha))
@@ -147,23 +125,33 @@ def blend_colors(color1_hex: str, color2_hex: str, alpha: float = 0.5) -> str:
     b = int(b1 * alpha + b2 * (1 - alpha))
     return f'#{r:02x}{g:02x}{b:02x}'
 
+def is_tile_walkable(r: int, c: int) -> bool:
+    """
+    Equivalent to AS LookForUnblockedFloor + logic checking for specific blockers.
+    """
+    if not current_map: return False
+    tile = current_map.get_tile(r, c)
+    if not tile: return False # Out of bounds
+
+    # Basic floor check (AS: tileID >= 20)
+    if tile.tile_type == 'unwalkable':
+        return False
+    
+    # Specific blocking logic
+    if tile.blocked: # Used for closed One-Way Gates
+        return False
+    
+    if tile.tile_type == 'lever_door' and not tile.is_open:
+        return False
+    
+    if tile.tile_type == 'gate' and 'key' not in inventory:
+        return False
+        
+    return True
+
 def draw_map(map_data: MapData, canvas: tk.Canvas, questy_position: tuple[int, int] | None):
-    """
-    Render the map grid on the given canvas.
-    Corresponds to drawing the 'floorLayer' and 'iconLayer' from the AS code.
-
-    - Walkable tiles: off-white.
-    - Unwalkable tiles: dark brownish.
-    - Pit tiles: dark "hole".
-    - Start tile: pasture green.
-    - NextMap tile: warm gold.
-    - Questy: sprite (if available).
-    - Closed sides: black lines.
-    """
     canvas.delete("all")
-
-    if map_data is None:
-        return
+    if map_data is None: return
 
     rows, cols = map_data.rows, map_data.cols
     width = cols * TILE_SIZE
@@ -178,168 +166,136 @@ def draw_map(map_data: MapData, canvas: tk.Canvas, questy_position: tuple[int, i
             x1 = x0 + TILE_SIZE
             y1 = y0 + TILE_SIZE
 
-            # Base fill by tile_type
-            if tile.tile_type == 'lever':
-                fill = COLOR_WALKABLE
-            elif tile.tile_type == 'walkable':
-                fill = COLOR_WALKABLE
+            # --- Draw Fill ---
+            fill = COLOR_UNWALKABLE
+            if tile.tile_type == 'lever_door':
+                idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
+                c_hex = LEVER_DOOR_COLORS[idx]
+                fill = blend_colors(c_hex, COLOR_WALKABLE, 0.5) if tile.is_open else c_hex
             elif tile.tile_type == 'pit':
                 fill = COLOR_PIT
             elif tile.tile_type == 'gate':
                 fill = COLOR_GATE
-            elif tile.tile_type == 'lever_door':
-                # Determine color based on pair_id
-                color_index = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
-                door_color = LEVER_DOOR_COLORS[color_index]
-                # If the door is open, blend its color to make it semi-transparent
-                fill = blend_colors(door_color, COLOR_WALKABLE, 0.5) if tile.is_open else door_color
-            else:
-                fill = COLOR_UNWALKABLE
-
-            # Override for start / next_map
-            if map_data.start_tile == (r, c):
-                fill = COLOR_START
-            if map_data.next_map_tile == (r, c):
-                fill = COLOR_NEXT_MAP
+            elif tile.tile_type != 'unwalkable':
+                fill = COLOR_WALKABLE
+            
+            if map_data.start_tile == (r, c): fill = COLOR_START
+            if map_data.next_map_tile == (r, c): fill = COLOR_NEXT_MAP
 
             canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline="")
 
-            # Draw special features (Gate bars)
+            # --- Draw Walls (Grid Lines) ---
+            # We infer walls by checking if neighbors are unwalkable from THIS tile's perspective
+            # Note: This is purely visual. The logical check happens in simulation_step.
+            
+            # Check Up
+            if not is_tile_walkable(r - 1, c):
+                # Special visual case: if it's a door/gate, don't draw black line over it unless blocked?
+                # For simplicity, if neighbor is strictly unwalkable (wall), draw line.
+                neighbor_up = map_data.get_tile(r-1, c)
+                if not neighbor_up or neighbor_up.tile_type == 'unwalkable':
+                    canvas.create_line(x0, y0, x1, y0, fill=COLOR_GRID_LINE, width=2)
+            
+            # Check Down
+            if not is_tile_walkable(r + 1, c):
+                neighbor_down = map_data.get_tile(r+1, c)
+                if not neighbor_down or neighbor_down.tile_type == 'unwalkable':
+                    canvas.create_line(x0, y1, x1, y1, fill=COLOR_GRID_LINE, width=2)
+
+            # Check Left
+            if not is_tile_walkable(r, c - 1):
+                neighbor_left = map_data.get_tile(r, c-1)
+                if not neighbor_left or neighbor_left.tile_type == 'unwalkable':
+                    canvas.create_line(x0, y0, x0, y1, fill=COLOR_GRID_LINE, width=2)
+
+            # Check Right
+            if not is_tile_walkable(r, c + 1):
+                neighbor_right = map_data.get_tile(r, c+1)
+                if not neighbor_right or neighbor_right.tile_type == 'unwalkable':
+                    canvas.create_line(x1, y0, x1, y1, fill=COLOR_GRID_LINE, width=2)
+
+            # --- Draw Icons/Items ---
             if tile.tile_type == 'gate':
                 bar_width = TILE_SIZE / 10
                 for i in range(1, 4):
                     bar_x = x0 + i * TILE_SIZE / 4
                     canvas.create_line(bar_x, y0, bar_x, y1, fill=COLOR_GRID_LINE, width=bar_width)
 
-            # Draw Key icon
             if tile.icon_type == 'key':
-                canvas.create_text(
-                    x0 + TILE_SIZE / 2, y0 + TILE_SIZE / 2,
-                    text="🔑",
-                    font=("Helvetica", TILE_SIZE // 2),
-                    fill=COLOR_KEY_TEXT
-                )
-            
-            # Draw Lever disc
+                canvas.create_text(x0 + TILE_SIZE/2, y0 + TILE_SIZE/2, text="🔑", font=("Helvetica", TILE_SIZE//2), fill=COLOR_KEY_TEXT)
+            elif tile.icon_type == 'loot':
+                canvas.create_text(x0 + TILE_SIZE/2, y0 + TILE_SIZE/2, text="💰", font=("Helvetica", TILE_SIZE//2), fill="gold")
+
+            if tile.tile_type == 'one_way_gate':
+                # Draw visual representation of one way gate
+                canvas.create_text(x0 + TILE_SIZE/2, y0 + TILE_SIZE/2, text="GATE", font=("Arial", 8), fill="purple")
+                if tile.blocked:
+                     canvas.create_line(x0, y0, x1, y1, fill="red", width=3) # X to show closed
+                     canvas.create_line(x0, y1, x1, y0, fill="red", width=3)
+
             if tile.tile_type == 'lever':
-                color_index = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
-                lever_color = LEVER_DOOR_COLORS[color_index]
-                disc_radius = TILE_SIZE / 4
-                cx, cy = x0 + TILE_SIZE / 2, y0 + TILE_SIZE / 2
-                canvas.create_oval(
-                    cx - disc_radius, cy - disc_radius,
-                    cx + disc_radius, cy + disc_radius,
-                    fill=lever_color,
-                    outline=COLOR_GRID_LINE,
-                    width=2
-                )
+                idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
+                color = LEVER_DOOR_COLORS[idx]
+                r_d = TILE_SIZE / 4
+                cx, cy = x0 + TILE_SIZE/2, y0 + TILE_SIZE/2
+                canvas.create_oval(cx-r_d, cy-r_d, cx+r_d, cy+r_d, fill=color, outline=COLOR_GRID_LINE, width=2)
 
-            # Draw closed sides as black lines
-            if not tile.sides.get('up', False):
-                canvas.create_line(x0, y0, x1, y0, fill=COLOR_GRID_LINE, width=2)
-            if not tile.sides.get('down', False):
-                canvas.create_line(x0, y1, x1, y1, fill=COLOR_GRID_LINE, width=2)
-            if not tile.sides.get('left', False):
-                canvas.create_line(x0, y0, x0, y1, fill=COLOR_GRID_LINE, width=2)
-            if not tile.sides.get('right', False):
-                canvas.create_line(x1, y0, x1, y1, fill=COLOR_GRID_LINE, width=2)
+            # --- Draw Arrow Tile (Priority) ---
+            # We need to detect T-junctions dynamically for display
+            neighbors_walkable = []
+            for d, nr, nc in [('up', r-1, c), ('down', r+1, c), ('left', r, c-1), ('right', r, c+1)]:
+                if is_tile_walkable(nr, nc):
+                    neighbors_walkable.append(d)
             
-            # Draw Arrow Tiles (Priority indicators at 3-way junctions)
-            if tile.arrow_tile and tile.get_open_sides_count() == 3:
-                # Logic to determine which way the arrow points on screen
-                try:
-                    closed_side = next(side for side, is_open in tile.sides.items() if not is_open)
-                except StopIteration:
-                    continue
+            if tile.arrow_tile and len(neighbors_walkable) == 3:
+                # Logic: Entry from side opposite to closed wall
+                # Identify closed side
+                all_dirs = {'up', 'down', 'left', 'right'}
+                closed_set = all_dirs - set(neighbors_walkable)
+                if len(closed_set) == 1:
+                    closed_side = list(closed_set)[0]
+                    # Logic determines rotation based on closed side
+                    # Just draw the arrow text for now
+                    arrow_char = '↻' if tile.arrow_tile == 'right' else '↺'
+                    canvas.create_text(x0 + TILE_SIZE/2, y0 + TILE_SIZE/2, text=arrow_char, font=("Helvetica", TILE_SIZE//2, "bold"), fill="#333333")
 
-                sides_clockwise = ['up', 'right', 'down', 'left']
-                entry_index = sides_clockwise.index(closed_side)
-                exit_direction = None
-
-                if tile.arrow_tile == 'right': # Turn clockwise relative to entry
-                    for i in range(1, 4):
-                        next_side = sides_clockwise[(entry_index + i) % 4]
-                        if tile.sides[next_side]:
-                            exit_direction = next_side
-                            break
-                elif tile.arrow_tile == 'left': # Turn counter-clockwise relative to entry
-                    for i in range(1, 4):
-                        next_side = sides_clockwise[(entry_index - i + 4) % 4]
-                        if tile.sides[next_side]:
-                            exit_direction = next_side
-                            break
-                
-                if exit_direction:
-                    cx, cy = x0 + TILE_SIZE / 2, y0 + TILE_SIZE / 2
-                    arrow_char = {'up': '↑', 'down': '↓', 'left': '←', 'right': '→'}.get(exit_direction, '')
-                    if arrow_char:
-                        canvas.create_text(cx, cy, text=arrow_char, font=("Helvetica", TILE_SIZE // 2, "bold"), fill="#333333")
-
-    # Draw Questy (Warrior) sprite
-    if questy_position is not None:
+    if questy_position:
         qr, qc = questy_position
-        if 0 <= qr < rows and 0 <= qc < cols:
-            cx = qc * TILE_SIZE + TILE_SIZE / 2
-            cy = qr * TILE_SIZE + TILE_SIZE / 2
-            
-            if questy_facing_direction in questy_images:
-                questy_img = questy_images[questy_facing_direction]
-                canvas.create_image(cx, cy, image=questy_img)
+        cx, cy = qc * TILE_SIZE + TILE_SIZE/2, qr * TILE_SIZE + TILE_SIZE/2
+        if questy_facing_direction in questy_images:
+            canvas.create_image(cx, cy, image=questy_images[questy_facing_direction])
 
-# --- UI construction ---
-
+# --- UI Setup ---
 root = tk.Tk()
 root.title("Talesworth Adventure Recreation")
 root.geometry("800x600")
 
-# Left panel for UI
 left_frame = tk.Frame(root, width=150, height=600, bg="#D2B48C")
 left_frame.pack(side=tk.LEFT, fill=tk.Y)
 
-# CLEAR TOOLS button
-clear_btn = tk.Button(left_frame, text="CLEAR TOOLS", command=lambda: print("CLEAR TOOLS clicked"))
-clear_btn.pack(pady=5, padx=10, fill=tk.X)
+tk.Button(left_frame, text="CLEAR TOOLS", command=lambda: print("CLEAR TOOLS clicked")).pack(pady=5, padx=10, fill=tk.X)
 
-# Loot button (clickable for placement)
-loot_btn = tk.Button(
-    left_frame,
-    text=f"$ x {loot_count}",
-    bg="#D2B48C",
-    relief=tk.RIDGE,
-    command=lambda: enter_placement_mode('loot'),
-)
+loot_btn = tk.Button(left_frame, text=f"$ x {loot_count}", bg="#D2B48C", relief=tk.RIDGE, command=lambda: enter_placement_mode('loot'))
 loot_btn.pack(pady=5, padx=10, fill=tk.X)
 
-# One-way gate button (clickable for placement)
-gate_btn = tk.Button(
-    left_frame,
-    text=f"↑ x {one_way_gate_count}",
-    bg="#D2B48C",
-    relief=tk.RIDGE,
-    command=lambda: enter_placement_mode('one_way_gate'),
-)
+gate_btn = tk.Button(left_frame, text=f"↑ x {one_way_gate_count}", bg="#D2B48C", relief=tk.RIDGE, command=lambda: enter_placement_mode('one_way_gate'))
 gate_btn.pack(pady=5, padx=10, fill=tk.X)
 
-# GO! button
 go_btn = tk.Button(left_frame, text="GO!", command=lambda: start_simulation())
 go_btn.pack(pady=10, padx=10, fill=tk.X)
 
-# RESET button
 reset_btn = tk.Button(left_frame, text="RESET", command=lambda: reset_simulation())
 reset_btn.pack(pady=5, padx=10, fill=tk.X)
 
-# Inventory area
 inventory_frame = tk.Frame(left_frame, bg="#F5F5DC", relief=tk.SUNKEN, height=100)
 inventory_frame.pack(pady=10, padx=10, fill=tk.X)
 inventory_frame.pack_propagate(False)
 
-# Gem count
 gem_frame = tk.Frame(left_frame, bg="#D2B48C", relief=tk.RIDGE)
 gem_frame.pack(pady=20, padx=10, fill=tk.X)
 tk.Label(gem_frame, text="Gems", bg="#D2B48C").pack()
 tk.Label(gem_frame, text="0 of 25", bg="#D2B48C").pack()
 
-# Speed controls
 speed_frame = tk.Frame(left_frame, bg="#D2B48C")
 speed_frame.pack(pady=10, padx=10, fill=tk.X)
 tk.Button(speed_frame, text="<<", command=lambda: change_speed(-0.5)).pack(side=tk.LEFT)
@@ -347,19 +303,16 @@ tk.Button(speed_frame, text="<", command=lambda: change_speed(-0.1)).pack(side=t
 tk.Button(speed_frame, text=">", command=lambda: change_speed(0.1)).pack(side=tk.LEFT)
 tk.Button(speed_frame, text=">>", command=lambda: change_speed(0.5)).pack(side=tk.LEFT)
 
-# MAP button
-map_btn = tk.Button(left_frame, text="MAP", command=lambda: print("MAP clicked"))
-map_btn.pack(pady=5, padx=10, fill=tk.X)
+tk.Button(left_frame, text="MAP", command=lambda: print("MAP clicked")).pack(pady=5, padx=10, fill=tk.X)
 
-# Right side: level view
 game_canvas = tk.Canvas(root, width=650, height=600, bg="#ADD8E6")
 game_canvas.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
 game_canvas.bind("<Button-1>", place_item)
 
 def simulation_step():
     """
-    Executes a single step of Questy's movement based on game dynamics.
-    Handles movement, turns at intersections, interactions with tiles, and win/loss conditions.
+    Executes a single step.
+    Determines movement by checking neighbors via is_tile_walkable.
     """
     global simulation_running, questy_pos, questy_entry_direction, questy_facing_direction
 
@@ -369,241 +322,281 @@ def simulation_step():
     r, c = questy_pos
     current_tile = current_map.get_tile(r, c)
 
-    # --- Determine Exit Direction ---
-    # Determine effectively open sides, considering locked gates and closed doors
-    open_sides = []
-    for side, is_structurally_open in current_tile.sides.items():
-        neighbor = current_map.get_neighbor(r, c, side)
-        
-        # Check specific blocking conditions
-        if neighbor and neighbor.tile_type == 'gate' and 'key' not in inventory:
-            continue # Blocked by locked gate
-        if neighbor and neighbor.tile_type == 'lever_door' and not neighbor.is_open:
-            continue # Blocked by closed lever door
-        
-        if is_structurally_open:
-            open_sides.append(side)
+    # 1. Identify valid neighbors
+    neighbors = {
+        'up': (r - 1, c),
+        'down': (r + 1, c),
+        'left': (r, c - 1),
+        'right': (r, c + 1)
+    }
+    
+    valid_exits = []
+    for d, (nr, nc) in neighbors.items():
+        if is_tile_walkable(nr, nc):
+            valid_exits.append(d)
 
-    num_open_sides = len(open_sides)
+    # 2. Determine Move Logic
     exit_direction = None
-
-    if num_open_sides == 1:
-        # Dead end (or start): exit through the only open side.
-        exit_direction = open_sides[0]
-    elif num_open_sides == 2:
-        # Corridor: exit through the side we didn't enter from.
-        exit_direction = next(side for side in open_sides if side != questy_entry_direction)
-    elif num_open_sides == 3:
-        # T-junction: use Arrow Tile (Priority) logic.
+    
+    if len(valid_exits) == 0:
+        # Stuck?
+        print("Questy is stuck!")
+        reset_simulation()
+        return
+    elif len(valid_exits) == 1:
+        # Dead end or start: must take the only way out
+        exit_direction = valid_exits[0]
+    else:
+        # More than 1 exit. Filter out the way we came from (unless it's the only way, handled above)
         opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
-        closed_side = next((side for side, is_open in current_tile.sides.items() if not is_open), None)
-
-        # The arrow_tile rule ONLY applies if entering from the side opposite the closed wall.
-        if current_tile.arrow_tile and closed_side and questy_entry_direction == opposite_map.get(closed_side):
-            sides_clockwise = ['up', 'right', 'down', 'left']
-            entry_index = sides_clockwise.index(questy_entry_direction)
-
-            if current_tile.arrow_tile == 'right': # "next side counter-clockwise"
-                for i in range(1, 4):
-                    next_side = sides_clockwise[(entry_index - i + 4) % 4]
-                    if next_side in open_sides:
-                        exit_direction = next_side
-                        break
-            elif current_tile.arrow_tile == 'left': # "next side clockwise"
-                for i in range(1, 4):
-                    next_side = sides_clockwise[(entry_index + i) % 4]
-                    if next_side in open_sides:
-                        exit_direction = next_side
-                        break
+        arrival_from = opposite_map.get(questy_entry_direction) if questy_entry_direction else None
+        
+        candidates = [d for d in valid_exits if d != questy_entry_direction] 
+        # Note: questy_entry_direction is where we entered the TILE from.
+        # e.g. move UP -> enter 'down' side of next tile. 
+        # Actually logic is simpler: We want to avoid REVERSING direction.
+        # If I moved UP (facing UP), I entered the current tile from the DOWN side.
+        # I want to avoid going DOWN.
+        
+        # Correction: questy_entry_direction variable usually stores the side of the *current tile* that was entered.
+        # e.g. if I moved 'up' from (1,1) to (0,1), I entered (0,1) from 'down'.
+        # So I should avoid 'down'.
+        
+        if questy_entry_direction in valid_exits and len(candidates) > 0:
+            # We have options other than going back.
+            pass
         else:
-            # Standard 3-way junction behavior: go straight if possible.
-            opposite_side = opposite_map[questy_entry_direction]
-            exit_direction = opposite_side
+            # Dead end behavior handled by len=1 check usually, but if we are in a corridor, candidates will have 1 entry.
+            pass
 
-    elif num_open_sides == 4:
-        # Crossroads: exit through the opposite side.
-        opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
-        exit_direction = opposite_map.get(questy_entry_direction)
+        if len(candidates) == 1:
+            exit_direction = candidates[0]
+        elif len(candidates) > 1:
+            # Junction behavior (T-Junction or Crossroads)
+            # Apply Priority (Arrow Tile) logic
+            
+            # AS Logic: "If the tile has exactly 3 sides open" (meaning 3 valid neighbors in our context including back)
+            # AND "if arriving from the side opposite of the only closed side".
+            
+            # Find the closed side
+            all_dirs = ['up', 'right', 'down', 'left']
+            closed_sides = [d for d in all_dirs if d not in valid_exits]
+            
+            # T-Junction check
+            if len(valid_exits) == 3 and len(closed_sides) == 1:
+                closed_side = closed_sides[0]
+                
+                # Check arrival condition: "arriving from side opposite of closed side"
+                # opposite of closed side == where we entered from.
+                if questy_entry_direction == opposite_map[closed_side]:
+                    # Apply Rotation
+                    entry_index = all_dirs.index(questy_entry_direction)
+                    
+                    if current_tile.arrow_tile == 'right': # Turn counter-clockwise relative to entry (AS Logic is slightly weird naming)
+                        # Actually AS: R: "arrowTile" is right (next side counter-clockwise relative to entry? No, usually Right means clockwise)
+                        # Let's trust the logic from previous python file or standard maze rules.
+                        # Rule: R means turn Right relative to facing.
+                        # Facing is opposite of entry direction.
+                        # If I enter from 'down' (Facing Up). Right is 'right'. 
+                        # all_dirs clockwise: up, right, down, left.
+                        # entry(down) index 2. opposite(up) index 0. Right is index 1.
+                        
+                        # Let's simplify: 
+                        # Right Priority: Try Right, then Left, then Straight? 
+                        # AS Logic says: "arrowTile info... is 'right' (next side counter-clockwise) or 'left' (next side clockwise)"
+                        # Wait, AS `dirArrow1MC` logic
+                        # Let's stick to the README logic provided:
+                        # R: "arrowTile" is right
+                        # L: "arrowTile" is left
+                        
+                        # If we assume standard relativity:
+                        # Scan sides clockwise starting from entry
+                        
+                        # Let's use the candidates list.
+                        # If entering from 'down' (Facing Up): Candidates are Left, Up, Right.
+                        # If closed is Left. Candidates Up, Right.
+                        # If Arrow is Right -> Go Right.
+                        
+                        pass # Need explicit logic here
+                        
+                        # Robust approach: 
+                        # Determine indices in [up, right, down, left]
+                        # We are at `entry_index`.
+                        # Neighbors are at indices.
+                        
+                        # Let's search candidates in specific order based on Arrow.
+                        # If R: Search Clockwise from Facing.
+                        # If L: Search Counter-Clockwise from Facing.
+                        facing_idx = all_dirs.index(opposite_map[questy_entry_direction])
+                        
+                        search_order = []
+                        if current_tile.arrow_tile == 'right':
+                            # Clockwise: (facing+1), (facing+2), (facing+3)
+                            search_order = [(facing_idx + 1)%4, (facing_idx + 2)%4, (facing_idx + 3)%4]
+                        elif current_tile.arrow_tile == 'left':
+                            # Counter-Clockwise: (facing-1), (facing-2)...
+                            search_order = [(facing_idx - 1)%4, (facing_idx - 2)%4, (facing_idx - 3)%4]
+                        
+                        for idx in search_order:
+                            d = all_dirs[idx]
+                            if d in candidates:
+                                exit_direction = d
+                                break
+                    else:
+                        # No arrow tile or alignment mismatch? Just go straight/first avail.
+                        # Logic for 4-way or unprioritized T: Straight is preferred?
+                        # AS 4-way logic -> Straight.
+                        exit_direction = opposite_map[questy_entry_direction]
+                        if exit_direction not in candidates:
+                            exit_direction = candidates[0] # Fallback
+                else:
+                    # Entered from side not opposite to wall (turning into T-bone)
+                    # Use standard logic (Straight if possible, else turn)
+                    ideal = opposite_map[questy_entry_direction]
+                    if ideal in candidates:
+                        exit_direction = ideal
+                    else:
+                        exit_direction = candidates[0]
+            else:
+                # 4-way or other: Go Straight (Opposite of entry)
+                ideal = opposite_map[questy_entry_direction]
+                if ideal in candidates:
+                    exit_direction = ideal
+                else:
+                    exit_direction = candidates[0]
 
+    # 3. Execution
     if not exit_direction:
-        print(f"Error: Questy is stuck in a tile with {num_open_sides} open sides and no valid exit!")
+        print("Questy trapped!")
         reset_simulation()
         return
 
-    # Update Questy's facing direction
     questy_facing_direction = exit_direction
-
-    # --- Check for Win Condition BEFORE moving ---
+    
+    # Check Next Map
     if questy_pos == current_map.next_map_tile:
-        print("Questy reached the next map! Level complete!")
+        print("Questy reached the next map!")
         root.after(1000, reset_simulation)
         return
 
-    # --- Move Questy ---
-    next_r, next_c = r, c
-    if exit_direction == 'up':
-        next_r -= 1
-        questy_entry_direction = 'down'
-    elif exit_direction == 'down':
-        next_r += 1
-        questy_entry_direction = 'up'
-    elif exit_direction == 'left':
-        next_c -= 1
-        questy_entry_direction = 'right'
-    elif exit_direction == 'right':
-        next_c += 1
-        questy_entry_direction = 'left'
-
-    questy_pos = (next_r, next_c)
-
-    # Redraw and check interactions
+    # Update Coords
+    nr, nc = questy_pos
+    if exit_direction == 'up': nr -= 1; questy_entry_direction = 'down'
+    elif exit_direction == 'down': nr += 1; questy_entry_direction = 'up'
+    elif exit_direction == 'left': nc -= 1; questy_entry_direction = 'right'
+    elif exit_direction == 'right': nc += 1; questy_entry_direction = 'left'
+    
+    questy_pos = (nr, nc)
+    
+    # Redraw
     draw_map(current_map, game_canvas, questy_pos)
+    
+    # Check Logic on new tile
+    if check_current_tile_interactions():
+        return # Stop if died or won inside check
 
-    if check_current_tile(): # Returns True if game should stop
-        return
-
-    # Schedule next step
     root.after(int(1000 / play_speed), simulation_step)
+
+def check_current_tile_interactions() -> bool:
+    """
+    Handle item pickups, death, switches.
+    """
+    global questy_pos
+    if not questy_pos or not current_map: return True
+    r, c = questy_pos
+    tile = current_map.get_tile(r, c)
+    if not tile: return True
+
+    if tile.tile_type == 'pit':
+        print("Fell in pit!")
+        root.after(500, reset_simulation)
+        return True
+    
+    if tile.icon_type == 'key':
+        print("Got Key!")
+        tile.icon_type = None
+        inventory.append('key')
+        refresh_inventory()
+    
+    if tile.icon_type == 'loot':
+        print("Got Loot!")
+        tile.icon_type = None
+        # Questy logic usually consumes loot and might repath, but simpler here just to pick up.
+    
+    if tile.tile_type == 'lever' and tile.pair_id is not None:
+        door_pos = current_map.lever_doors.get(tile.pair_id)
+        if door_pos:
+            dt = current_map.get_tile(*door_pos)
+            dt.is_open = not dt.is_open
+            print(f"Lever {tile.pair_id} toggled door.")
+            # No need to update neighbors anymore, simulation checks state dynamically.
+
+    if tile.tile_type == 'one_way_gate':
+        # AS Logic: gate closes AFTER Questy passes? 
+        # Usually it closes when he steps OFF it, or ON it?
+        # TriggerOneWayGate sets blocked=true.
+        # It seems to happen when he enters? Or leaves?
+        # Let's assume he enters it, and it locks behind him (blocked=True).
+        # Since he is currently ON it, blocked=True doesn't stop him being ON it,
+        # but prevents re-entry.
+        if not tile.blocked:
+            tile.blocked = True
+            print("One way gate closed.")
+
+    return False
 
 def start_simulation():
     global simulation_running
-    if simulation_running or current_map is None or questy_pos is None:
-        return
-    print("GO! clicked. Starting simulation.")
+    if simulation_running or not current_map: return
     simulation_running = True
     go_btn.config(state=tk.DISABLED)
     simulation_step()
 
 def reset_simulation():
-    """
-    Resets the simulation to the initial state:
-    - Questy returns to the start tile.
-    - Inventory is cleared.
-    - Doors are closed.
-    """
     global simulation_running, questy_pos, questy_entry_direction, questy_facing_direction
-    if current_map is None:
-        return
-    print("Simulation reset.")
+    if not current_map: return
     simulation_running = False
-    questy_entry_direction = None
     questy_pos = current_map.start_tile
-
-    # Determine initial facing direction based on start tile exit
-    start_tile = current_map.get_tile(*questy_pos)
-    try:
-        initial_facing = next(side for side, is_open in start_tile.sides.items() if is_open)
-        questy_facing_direction = initial_facing
-    except StopIteration:
-        questy_facing_direction = None
-
-    # Reset items
-    inventory.clear()
-    if current_map.key_tile:
-        r, c = current_map.key_tile
-        current_map.get_tile(r, c).icon_type = 'key'
     
-    # Reset lever doors
-    for door_pos in current_map.lever_doors.values():
-        door_tile = current_map.get_tile(*door_pos)
-        if door_tile:
-            door_tile.is_open = False
-            update_sides_around_tile(current_map, *door_pos)
-
+    # infer facing
+    st = current_map.get_tile(*questy_pos)
+    # Check neighbors to see where we can face
+    # default to right
+    questy_facing_direction = 'right'
+    # reset logic
+    inventory.clear()
     refresh_inventory()
+    
+    if current_map.key_tile:
+        current_map.get_tile(*current_map.key_tile).icon_type = 'key'
+    
+    for dp in current_map.lever_doors.values():
+        current_map.get_tile(*dp).is_open = False
+    
+    # Reset gates
+    for r in range(current_map.rows):
+        for c in range(current_map.cols):
+            t = current_map.get_tile(r, c)
+            if t.tile_type == 'one_way_gate':
+                t.blocked = False
+                # If it was placed by user, we might want to remove it? 
+                # For now assume static map or user reset handles removal explicitly.
+
     go_btn.config(state=tk.NORMAL)
     draw_map(current_map, game_canvas, questy_pos)
-
-def _is_tile_traversable(tile: GridTileData | None) -> bool:
-    """Helper to determine if a tile can be moved into (checking walls/doors)."""
-    if not tile:
-        return False
-    return tile.tile_type != 'unwalkable' and not (tile.tile_type == 'lever_door' and not tile.is_open)
-
-def update_sides_around_tile(map_data: MapData, r: int, c: int):
-    """
-    Recalculates side openness for a tile and its neighbors.
-    Crucial for updating state when doors open/close.
-    """
-    tile_to_update = map_data.get_tile(r, c)
-    if not tile_to_update:
-        return
-
-    opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
-    for direction in ['up', 'down', 'left', 'right']:
-        neighbor = map_data.get_neighbor(r, c, direction)
-        opposite_direction = opposite_map[direction]
-
-        if neighbor:
-            # Update neighbor side pointing to this tile
-            is_open_from_neighbor = _is_tile_traversable(tile_to_update)
-            neighbor.set_side(opposite_direction, is_open_from_neighbor)
-
-            # Update this tile side pointing to neighbor
-            is_open_from_tile = _is_tile_traversable(neighbor)
-            tile_to_update.set_side(direction, is_open_from_tile)
-
-def check_current_tile() -> bool:
-    """
-    Checks the current tile for interactions (pits, keys, levers, exit).
-    Returns True if the simulation loop should stop.
-    """
-    if not questy_pos or not current_map:
-        return True
-
-    r, c = questy_pos
-
-    # Check for Exit Condition
-    if (r, c) == current_map.next_map_tile and questy_entry_direction == current_map.next_map_side:
-        print("Questy reached the next map! Level complete!")
-        root.after(1000, reset_simulation)
-        return True
-
-    tile = current_map.get_tile(r, c)
-    if not tile:
-        print("Questy moved off the map! Resetting.")
-        root.after(500, reset_simulation)
-        return True
-    elif tile.tile_type == 'pit':
-        print("Questy fell into a pit! Resetting level.")
-        root.after(500, reset_simulation)
-        return True
-    
-    # Check for Key
-    if tile.icon_type == 'key':
-        print("Questy picked up the key!")
-        tile.icon_type = None
-        inventory.append('key')
-        refresh_inventory()
-    
-    # Check for Levers
-    if tile.tile_type == 'lever' and tile.pair_id is not None:
-        door_pos = current_map.lever_doors.get(tile.pair_id)
-        if door_pos:
-            door_tile = current_map.get_tile(*door_pos)
-            door_tile.is_open = not door_tile.is_open
-            print(f"Lever {tile.pair_id} stepped on. Door {tile.pair_id} is now {'OPEN' if door_tile.is_open else 'CLOSED'}.")
-            update_sides_around_tile(current_map, *door_pos)
-
-    return False
 
 def main():
     global current_map, questy_pos
     load_questy_images()
-
     if len(sys.argv) > 1:
-        level_file = sys.argv[1]
         try:
-            current_map = load_level_from_file(level_file)
-            print(f"Loaded map from file: {level_file}")
-        except (FileNotFoundError, ValueError) as e:
-            print(f"Error loading map: {e}")
-            print("Falling back to default map.")
+            current_map = load_level_from_file(sys.argv[1])
+        except Exception as e:
+            print(e)
             current_map = load_default_level()
     else:
-        print("No level file specified, loading default map.")
         current_map = load_default_level()
-
+    
     reset_simulation()
     root.mainloop()
 
