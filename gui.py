@@ -306,6 +306,12 @@ class GameGUI:
     # --- Interaction Methods ---
 
     def set_placement_mode(self, mode):
+        # New: Do not enter placement mode if no items are available for that mode.
+        if mode == 'loot' and self.engine.available_loot <= 0:
+            return
+        if mode == 'one_way_gate' and self.engine.available_gates <= 0:
+            return
+
         self.placement_mode = mode
         
         # Changed: Hide system cursor if we are drawing our own image cursor
@@ -345,6 +351,20 @@ class GameGUI:
             # Hide erase 'X' and restore placement tool visibility if needed
             if self.erase_icon_id: self.canvas.delete(*self.erase_icon_id); self.erase_icon_id = None
             if self.mouse_icon_id: self.canvas.itemconfig(self.mouse_icon_id, state='normal')
+
+        # --- New: Control cursor visibility based on item count (Corrected Position) ---
+        # If in a placement mode but no items are left, hide our custom cursor and show the default one.
+        should_hide_cursor = (self.placement_mode == 'loot' and self.engine.available_loot <= 0) or \
+                             (self.placement_mode == 'one_way_gate' and self.engine.available_gates <= 0)
+
+        if self.mouse_icon_id:
+            # Also hide if we are in erase mode (is_over_placed_item is True)
+            if should_hide_cursor or is_over_placed_item:
+                self.canvas.itemconfig(self.mouse_icon_id, state='hidden')
+                if not is_over_placed_item: self.canvas.config(cursor='') # Show default unless erase cursor is active
+            else:
+                self.canvas.itemconfig(self.mouse_icon_id, state='normal')
+                self.canvas.config(cursor='none') # Hide default cursor
 
         if self.mouse_icon_id and self.placement_mode in ('loot', 'one_way_gate'):
             # Update position
@@ -414,12 +434,6 @@ class GameGUI:
         if success:
             self._refresh_gui_state()
             self.draw_map()
-            
-            # Auto-clear mode if run out of items
-            if (self.placement_mode == 'loot' and self.engine.available_loot == 0) or \
-               (self.placement_mode == 'one_way_gate' and self.engine.available_gates == 0):
-                self.set_placement_mode(None)
-                self.canvas.config(cursor='')
 
     def clear_tools(self):
         self.engine.clear_placements()
@@ -458,6 +472,11 @@ class GameGUI:
     def _refresh_gui_state(self):
         self.loot_btn.config(text=f"$ x {self.engine.available_loot}")
         self.gate_btn.config(text=f"↑ x {self.engine.available_gates}")
+
+        # New: Disable/enable placement buttons based on available count.
+        self.loot_btn.config(state=tk.NORMAL if self.engine.available_loot > 0 else tk.DISABLED)
+        self.gate_btn.config(state=tk.NORMAL if self.engine.available_gates > 0 else tk.DISABLED)
+
         self.go_btn.config(state=tk.DISABLED if self.engine.state == GameState.RUNNING else tk.NORMAL)
         
         # --- New: Redraw Inventory with Images ---
