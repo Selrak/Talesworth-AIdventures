@@ -1,4 +1,5 @@
 import copy
+import re
 
 class GridTileData:
     def __init__(self, row, col, tile_type):
@@ -41,6 +42,10 @@ class MapData:
         self.gate_tile = None
         self.key_tile = None
 
+        # Resource counts loaded from the level file
+        self.initial_loot = 2
+        self.initial_gates = 1
+
         # Dictionaries for O(1) access to special tiles
         self.lever_doors: dict[int, tuple[int, int]] = {} 
         self.levers: dict[int, tuple[int, int]] = {}
@@ -71,14 +76,38 @@ class MapData:
         self.key_tile = (row, col)
         self.get_tile(row, col).icon_type = 'key'
 
-def load_level_from_file(filename: str) -> MapData:
-    with open(filename, 'r') as f:
-        raw_lines = [line.rstrip('\n') for line in f.readlines() if line.strip()]
+def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
+    with open(filename, 'r', encoding='utf-8') as f:
+        all_lines = [line.rstrip('\n') for line in f.readlines()]
 
-    if not raw_lines: raise ValueError("Level file is empty.")
+    if not any(line.strip() for line in all_lines):
+        raise ValueError("Level file is empty or contains only whitespace.")
 
+    # --- New: Parse resource header ---
+    has_resource_header = False
+    first_map_line_index = 0
+
+    for i, line in enumerate(all_lines):
+        if line.strip():
+            match = re.match(r"^\$\s*(\d+)\s*→\s*(\d+)", line.strip())
+            if match:
+                has_resource_header = True
+                first_map_line_index = i + 1
+            break # Stop after finding the first non-empty line
+
+    if not has_resource_header:
+        message = "Missing max number of loot bags / one way gates in level file!"
+        if verbose:
+            print(f"Level Loading : {message}")
+        raise ValueError(message)
+
+    # Re-parse the header line to get the values now that we know it exists
+    match = re.match(r"^\$\s*(\d+)\s*→\s*(\d+)", all_lines[first_map_line_index - 1].strip())
+    initial_loot = int(match.group(1))
+    initial_gates = int(match.group(2))
+    raw_lines = [line for line in all_lines[first_map_line_index:] if line.strip()]
     # Parsing logic matches the original Python file
-    TYPE_CHARS = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'R', 'L', 'P', 'H', 'T', 'A', 'D', 'E'}
+    TYPE_CHARS = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'R', 'L', 'P', 'H', 'T', 'A', 'D', 'E', '*'}
     parsed_slots = []
     for line in raw_lines:
         slots = []
@@ -99,6 +128,10 @@ def load_level_from_file(filename: str) -> MapData:
     rows = len(parsed_slots)
     cols = len(parsed_slots[0])
     map_data = MapData(rows, cols)
+
+    # Set resource counts on the map_data object
+    map_data.initial_loot = initial_loot
+    map_data.initial_gates = initial_gates
     
     start_pos = None
     finish_pos = None
@@ -120,6 +153,7 @@ def load_level_from_file(filename: str) -> MapData:
             elif t_char == 'E': tile_type = 'lever'
             elif t_char == 'P': tile_type = 'plate'
             elif t_char == 'H': tile_type = 'shooter'
+            elif t_char == '*': tile_type = 'pit'
 
             tile.tile_type = tile_type
 

@@ -1,5 +1,5 @@
-This project will focus on both recreating the game Tales Worth Adventure (the flash 2D version where the hero is Questy that moves through a maze in each level. As the player you lay down items in the maze and press "Go!". The items influence Questy's movement and the player aims to complete the level by having Questy collect all Gems and the key and traverse the nextMap tile. This might involve activating levers to open intermediary doors and pick up axes to kill enemies, as well as avoiding pitfalls and arrow traps. The overall world layout is a 2D grid with square tiles containing at most one item. The user places loot bags that attract Questy's attention and one-way gates that close forever after Questy has walked through them.
-We shall first recreate the game with very basic graphics, then shall train an AI to play the game on its own.
+This project will focus on both recreating the game Tales Worth Adventure (the flash 2D version where the hero is Questy that moves through a maze in each level) from the ActionScript codebase (retriewed by decompressing the original SWF file and stored in flash_decompress/scripts_no_assets_filtered). As the player you lay down items in the maze and press "Go!". The items influence Questy's movement and the player aims to complete the level by having Questy collect all Gems and the key and traverse the nextMap tile. This might involve having Questy activate levers to open intermediary doors and pick up axes to kill enemies, as well as avoid pitfalls and arrow traps. The overall world layout is a 2D grid with square tiles containing at most one item. The user places loot bags (or loot, or LB) that attract Questy's attention, and one-way gates (or OWG)  that close forever after Questy has walked through them.
+Loot bags and one-way gates may not be placed on the same tile. We shall first recreate the game with very basic graphics, then shall train an AI to play the game on its own.
 
 I am using VSCode 1.106.3 (user setup) on commit bf9252a2f.
 
@@ -44,9 +44,10 @@ Questy decides his next move based on the *current* state of his neighboring til
 Level files can be loaded from the hard drive.
 The list of possible tile keys is:
 - X for unwalkable tile
-- O or . for a walkable tile
+- . for a walkable tile
 - S for the start tile
 - F for the nextMap tile
+- * for a pit tile
 - G for the gate tile (locked)
 - K for the tile with the key in it.
 - For tiles with 3 open sides, if arriving from the side opposite of the only closed side:
@@ -58,3 +59,7 @@ The list of possible tile keys is:
 - A for axe tile; An is the axe tile of pair number n.
 - D for lever door tiles; Dn is the door tile of pair number n.
 - E for lever tiles; En is the lever tile of pair number n.
+
+Levels are described programatically in level.py where they can also be loaded from files that are parsed according to this key above.
+The game logic runs in engine.py, which can fully run one level given any loot bags / one way gates placements.
+The file gui.py provides a GUI for engine.py.
