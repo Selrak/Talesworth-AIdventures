@@ -1,6 +1,8 @@
 This project will focus on both recreating the game Tales Worth Adventure (the flash 2D version where the hero is Questy that moves through a maze in each level) from the ActionScript codebase (retriewed by decompressing the original SWF file and stored in flash_decompress/scripts_no_assets_filtered). As the player you lay down items in the maze and press "Go!". The items influence Questy's movement and the player aims to complete the level by having Questy collect all Gems and the key and traverse the nextMap tile. This might involve having Questy activate levers to open intermediary doors and pick up axes to kill enemies, as well as avoid pitfalls and arrow traps. The overall world layout is a 2D grid with square tiles containing at most one item. The user places loot bags (or loot, or LB) that attract Questy's attention, and one-way gates (or OWG)  that close forever after Questy has walked through them.
 Loot bags and one-way gates may not be placed on the same tile. We shall first recreate the game with very basic graphics, then shall train an AI to play the game on its own.
 
+ The levels are not mazes in that it is difficult to find the right path from start to finish. They are puzzles rather, in the sense that loot + OWG placement is all important, but also limited, and items have to be picked up by Questy (the key, one per level, and if the payer estimates that Questy must go through an ogre or hobgoblin then he might want to have Questy pick up the corresponding axe, knowing that questy can only hold one axe at a time (or have a boulder or arrow kill the ogre, or avoid the ogre entirely ...). Also boulders roll around and arrows are shot when stepping on plates, and both and threaten Questy so measures have to be taken to avoid them. Also doors may be in the way and can be opened with levers - but doors also block boulders and arrows which can be good in some situations. But also arrows and boulders kill ogres ... also Questy can enter infinite loops and never finish an episode ...
+
 I am using VSCode 1.106.3 (user setup) on commit bf9252a2f.
 
 The GUI has a << and a >> button. These slow down and accelerate the general play speed (which impacts everything - how many grid tiles Questy, boulders, arrows traverse per second, and anything else that feels related.).
@@ -21,7 +23,7 @@ Levels contain:
 - Pairs of lever doors + levers. Lever doors are tiles that are either open and thus walkable or closed and not walkable. They all begin closed at level startup. Walking on a lever tile toggles the door status between open and closed (lever tiles are always walkable). Doors + lever always come in pairs, recognized by a common color on the display. Neither door nor lever tiles accept items.
 - Pairs of ogre + axe tiles: recognized to belong to the same pair by their color. When walking on an axe tile, Questy picks up the axe from that tile. If he already has an axe then he drops it back at this tile, as he can only hold one axe at a time. When walking on an ogre tile, if the ogre is alive: if Questy has got the corresponding axe from the pair then the ogre is killed forever (until reset), it visually disappears from the tile and the tile becomes simply walkable. If Questy does NOT have the corresponding axe then the ogre kills him.
 
-Possible colors for pairs (ogre+axe, door+lever) are the usual 6: magenta, cyan, yellow, red, green, blue. Order for ogres is GRBYCM and for doors the reverse.
+Possible colors for pairs (ogre+axe, door+lever) are the usual 6: magenta, cyan, yellow, red, green, blue. Order for ogres is GRBYCM and for doors the reverse. In the original game, there are only green enemies (called ogres) and red enemies (called hobgoblins) but in this clone we'll allow for more than just that and call them all ogres.
 
 Game dynamics:
 Questy decides his next move based on the *current* state of his neighboring tiles. He does not store a predefined path; he reacts to the world step-by-step.
@@ -59,6 +61,8 @@ The list of possible tile keys is:
 - A for axe tile; An is the axe tile of pair number n.
 - D for lever door tiles; Dn is the door tile of pair number n.
 - E for lever tiles; En is the lever tile of pair number n.
+- B for boulders
+- → for OWGs
 
 Levels are described programatically in level.py where they can also be loaded from files that are parsed according to this key above.
 The game logic runs in engine.py, which can fully run one level given any loot bags / one way gates placements.

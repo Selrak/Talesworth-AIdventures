@@ -1,12 +1,21 @@
 import tkinter as tk
 import sys
+import io
+import json
+import os
 from engine import GameEngine, GameState
-from level import load_default_level, load_level_from_file
+from level import load_default_level, load_level_from_file, ORIGINAL_LEVELS, load_as3_level
 
 try:
     from PIL import Image, ImageTk, ImageOps
 except ImportError:
     print("Pillow library not found. Please install it using: pip install Pillow")
+    sys.exit(1)
+
+try:
+    import cairosvg
+except ImportError:
+    print("CairoSVG library not found. Please install it for SVG support: pip install CairoSVG")
     sys.exit(1)
 
 # --- Configuration ---
@@ -20,13 +29,18 @@ COLOR_GATE = "#A9A9A9"
 COLOR_KEY_TEXT = "#FFD700"    
 COLOR_GRID_LINE = "#000000"   
 LEVER_DOOR_COLORS = ["#FF00FF", "#00FFFF", "#FFFF00", "#0000FF", "#FF0000", "#00FF00"]
+OGRE_AXE_COLORS = ["#00FF00", "#FF0000", "#0000FF", "#FFFF00", "#00FFFF", "#FF00FF"] # GRBYCM
 ICON_DISPLAY_MAP = {'key': '🔑'}
+CONFIG_FILE = "gui_config.json"
 
 class GameGUI:
     def __init__(self, root, map_file=None, verbose=False):
         self.root = root
         self.root.title("Talesworth Adventure (Python Engine)")
-        self.root.geometry("900x650")
+        
+        # Load and apply saved window geometry
+        self._load_window_geometry()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
 
         # Initialize Engine
         if map_file:
@@ -42,6 +56,7 @@ class GameGUI:
         self.engine = GameEngine(map_data, verbose=verbose)
         self.play_speed = 10.0
         self.placement_mode = None
+        self.map_file = map_file # Store the map file path
         
         # Changed: Generic images dictionary to hold Questy and Loot assets
         self.images = {}
@@ -49,6 +64,8 @@ class GameGUI:
         self.mouse_icon_id = None 
         # New: ID for the erase cross icon
         self.erase_icon_id = None
+        # New: Cache for dynamically created transparent images
+        self.transparent_image_cache = {}
         
         self._load_assets()
         self._setup_ui()
@@ -128,6 +145,87 @@ class GameGUI:
             self.images['pit'] = ImageTk.PhotoImage(pit_img)
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/pit.png not found. Pits will be drawn as solid color.")
+        
+        # --- New: Load Axe and Ogre assets ---
+        axe_files = {
+            0: "graphics/411_axeGreen.png", # Green
+            1: "graphics/412_axeRed.png",   # Red
+            # Add more here for B, Y, C, M if assets exist
+        }
+        ogre_files = {
+            0: ("graphics/111.png", "graphics/113.png"), # Green Ogre (body, arm)
+            1: ("graphics/279.png", "graphics/278.png"), # Red Ogre (body, arm)
+        }
+
+        for i, filename in axe_files.items():
+            try:
+                img = Image.open(filename).convert("RGBA")
+                img.thumbnail((TILE_SIZE - 10, TILE_SIZE - 10), Image.Resampling.NEAREST)
+                self.images[f'axe_{i}'] = ImageTk.PhotoImage(img)
+            except FileNotFoundError:
+                if self.engine.verbose: print(f"GUI : Warning: Axe graphic not found: {filename}")
+
+        for i, (body_file, arm_file) in ogre_files.items():
+            try:
+                body = Image.open(body_file).convert("RGBA")
+                arm = Image.open(arm_file).convert("RGBA")
+
+                # Create a blank canvas to composite the ogre
+                composite = Image.new("RGBA", body.size, (0,0,0,0))
+                composite.paste(arm, (0,0), arm)
+                composite.paste(body, (0,0), body)
+
+                # Resize and store
+                composite.thumbnail((TILE_SIZE - 4, TILE_SIZE - 4), Image.Resampling.NEAREST)
+                self.images[f'ogre_{i}'] = ImageTk.PhotoImage(composite)
+            except FileNotFoundError:
+                if self.engine.verbose: print(f"GUI : Warning: Ogre graphics not found for pair {i}: {body_file}, {arm_file}")
+
+        # --- New: Load Boulder asset ---
+        try:
+            boulder_img = Image.open("graphics/243.png").convert("RGBA")
+            boulder_img.thumbnail((TILE_SIZE - 4, TILE_SIZE - 4), Image.Resampling.NEAREST)
+            self.images['boulder'] = ImageTk.PhotoImage(boulder_img)
+        except FileNotFoundError:
+            if self.engine.verbose: print("GUI : Warning: graphics/243.png not found. Boulders will not be drawn.")
+
+        # --- New: Load Floor Tile asset (SVG) ---
+        try:
+            # Use cairosvg to convert SVG to PNG in memory
+            png_data = cairosvg.svg2png(url="graphics/floor_tile.svg", output_width=TILE_SIZE, output_height=TILE_SIZE)
+            floor_img = Image.open(io.BytesIO(png_data))
+            self.images['floor_tile'] = ImageTk.PhotoImage(floor_img)
+        except (NameError, FileNotFoundError, OSError) as e: # NameError if cairosvg failed import
+            if self.engine.verbose: 
+                print(f"GUI : Warning: Could not load 'graphics/floor_tile.svg'. Using solid color fallback. Error: {e}")
+
+
+        # --- New: Load Key asset ---
+        try:
+            # Load the original key image
+            key_img = Image.open("graphics/408_key01.png").convert("RGBA")
+            
+            # Resize it while maintaining aspect ratio
+            target_size = (TILE_SIZE - 10, TILE_SIZE - 10)
+            key_img.thumbnail(target_size, Image.Resampling.NEAREST)
+
+            # Create a new transparent square canvas
+            padded_key = Image.new("RGBA", target_size, (0, 0, 0, 0))
+            
+            # Calculate position to paste the resized image in the center
+            paste_x = (target_size[0] - key_img.width) // 2
+            paste_y = (target_size[1] - key_img.height) // 2
+            padded_key.paste(key_img, (paste_x, paste_y))
+
+            self.images['key_item'] = ImageTk.PhotoImage(padded_key)
+        except FileNotFoundError:
+            if self.engine.verbose: print("GUI : Warning: graphics/408_key01.png not found. Key will be text.")
+
+        # Create a placeholder for held axe in inventory
+        self.images['axe_inventory'] = {}
+        for i in self.engine.map_data.axes.keys():
+            if f'axe_{i}' in self.images:
+                self.images['axe_inventory'][i] = self.images[f'axe_{i}']
 
     def _setup_ui(self):
         # Left Sidebar
@@ -156,8 +254,6 @@ class GameGUI:
         self.inventory_frame = tk.Frame(self.left_frame, bg="#F5F5DC", relief=tk.SUNKEN, height=100)
         self.inventory_frame.pack(pady=10, padx=10, fill=tk.X)
         self.inventory_frame.pack_propagate(False)
-        self.inv_label = tk.Label(self.inventory_frame, text="", bg="#F5F5DC", fg="#888888", font=("Helvetica", 16))
-        self.inv_label.pack(pady=5)
 
         # Speed Controls
         self.speed_frame = tk.Frame(self.left_frame, bg="#D2B48C")
@@ -177,7 +273,36 @@ class GameGUI:
         self.canvas.bind("<Motion>", self.on_mouse_move)
         # New: Add Leave binding to hide cursor when mouse exits canvas
         self.canvas.bind("<Leave>", self.on_mouse_leave)
+        # New: Add F5 binding to reload the level
+        self.root.bind("<F5>", self.reload_level)
+        # New: Add F6 binding to show original levels menu
+        self.root.bind("<F6>", self.show_original_levels_menu)
 
+    def _load_window_geometry(self):
+        """Loads window geometry from the config file and applies it."""
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, 'r') as f:
+                    config = json.load(f)
+                geometry = config.get('geometry')
+                if geometry:
+                    self.root.geometry(geometry)
+                    return
+            except (json.JSONDecodeError, KeyError) as e:
+                print(f"GUI: Could not read config file '{CONFIG_FILE}'. Using defaults. Error: {e}")
+        
+        # Fallback to default if no config or config is invalid
+        self.root.geometry("900x650")
+
+    def _save_window_geometry(self):
+        """Saves the current window geometry to the config file."""
+        config = {'geometry': self.root.geometry()}
+        with open(CONFIG_FILE, 'w') as f:
+            json.dump(config, f, indent=4)
+
+    def _on_closing(self):
+        self._save_window_geometry()
+        self.root.destroy()
     # --- Interaction Methods ---
 
     def set_placement_mode(self, mode):
@@ -308,9 +433,24 @@ class GameGUI:
         self.game_loop()
 
     def reset_game(self):
-        self.engine.stop_simulation()
-        self._refresh_gui_state()
-        self.draw_map()
+        """Stops simulation and reloads the level to its initial state, preserving user placements."""
+        # Preserve user placements before the hard reset
+        saved_placements = list(self.engine.placed_items.items())
+
+        # Perform a hard reset of the engine to get a clean slate.
+        self.engine.reset_level()
+        
+        # Re-apply the saved placements for the GUI user.
+        # A headless agent would skip this part.
+        for (r, c), item_type in saved_placements:
+            if item_type == 'loot':
+                self.engine.request_loot_placement(r, c)
+            elif item_type == 'one_way_gate':
+                self.engine.place_gate(r, c)
+
+        # Refresh the GUI to reflect the newly reset state.
+        self._refresh_gui_state() # Update buttons and inventory
+        self.draw_map() # Redraw the clean map with reapplied tools
 
     def change_speed(self, delta):
         self.play_speed = max(0.5, min(20.0, self.play_speed + delta))
@@ -320,12 +460,33 @@ class GameGUI:
         self.gate_btn.config(text=f"↑ x {self.engine.available_gates}")
         self.go_btn.config(state=tk.DISABLED if self.engine.state == GameState.RUNNING else tk.NORMAL)
         
-        # Inventory
-        inv = self.engine.inventory
-        txt = " ".join([ICON_DISPLAY_MAP.get(i, i) for i in inv]) if inv else ""
-        fg = COLOR_KEY_TEXT if inv else "#888888"
-        self.inv_label.config(text=txt, fg=fg)
-        
+        # --- New: Redraw Inventory with Images ---
+        # Clear previous inventory items
+        for widget in self.inventory_frame.winfo_children():
+            widget.destroy()
+
+        inventory_items = []
+
+        # Add held axe first, if any
+        if self.engine.held_axe is not None:
+            axe_img_key = f'axe_{self.engine.held_axe}'
+            if axe_img_key in self.images:
+                inventory_items.append({'image': self.images[axe_img_key]})
+
+        # Add other inventory items (like the key)
+        for item in self.engine.inventory:
+            if item == 'key' and 'key_item' in self.images:
+                inventory_items.append({'image': self.images['key_item']})
+            elif item in ICON_DISPLAY_MAP:
+                inventory_items.append({'text': ICON_DISPLAY_MAP[item], 'fg': COLOR_KEY_TEXT})
+
+        if not inventory_items:
+            tk.Label(self.inventory_frame, text="", bg="#F5F5DC").pack() # Keep frame size
+        else:
+            for item_data in inventory_items:
+                label = tk.Label(self.inventory_frame, bg="#F5F5DC", font=("Helvetica", 16), **item_data)
+                label.pack(side=tk.LEFT, padx=5, pady=5)
+
         self.status_label.config(text=self.engine.status_message)
 
     def game_loop(self):
@@ -341,6 +502,91 @@ class GameGUI:
                 self._refresh_gui_state()
                 # As requested, reset the game automatically after 1 second
                 self.root.after(1000, self.reset_game)
+
+    def reload_level(self, event=None):
+        """Reloads the current level from its file and resets the engine."""
+        if not self.map_file:
+            if self.engine.verbose: print("GUI: Cannot reload, no map file was specified on startup.")
+            return
+
+        # Preserve user placements before reloading
+        saved_placements = list(self.engine.placed_items.items())
+
+        if self.engine.verbose: print(f"GUI: Reloading level from '{self.map_file}'...")
+        try:
+            new_map_data = load_level_from_file(self.map_file, verbose=self.engine.verbose)
+            self.engine = GameEngine(new_map_data, verbose=self.engine.verbose)
+
+            # Re-apply user placements
+            for (r, c), item_type in saved_placements:
+                if item_type == 'loot':
+                    self.engine.request_loot_placement(r, c)
+                elif item_type == 'one_way_gate':
+                    self.engine.place_gate(r, c)
+
+            self._refresh_gui_state()
+            self.draw_map()
+            self.status_label.config(text="Level Reloaded")
+        except Exception as e:
+            print(f"Error reloading level '{self.map_file}': {e}")
+            self.status_label.config(text="Reload Failed!")
+
+    def show_original_levels_menu(self, event=None):
+        """Creates and displays a Toplevel window to select an original level."""
+        if self.engine.state == GameState.RUNNING:
+            if self.engine.verbose: print("GUI: Cannot open level select while simulation is running.")
+            return
+
+        level_window = tk.Toplevel(self.root)
+        level_window.title("Select Original Level")
+
+        # --- New: Center the window on the main application window ---
+        win_w, win_h = 300, 400
+        
+        # Get main window position and size
+        root_x = self.root.winfo_x()
+        root_y = self.root.winfo_y()
+        root_w = self.root.winfo_width()
+        root_h = self.root.winfo_height()
+
+        # Calculate the new window's top-left coordinates
+        pos_x = root_x + (root_w // 2) - (win_w // 2)
+        pos_y = root_y + (root_h // 2) - (win_h // 2)
+        level_window.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+
+        level_window.transient(self.root) # Keep it on top of the main window
+        level_window.grab_set() # Make the window modal to ensure it's visible and interactive
+
+        listbox = tk.Listbox(level_window, selectmode=tk.SINGLE)
+        listbox.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
+
+        level_names = []
+        for i, level_string in enumerate(ORIGINAL_LEVELS):
+            # Extract level name from the raw string
+            raw_name = level_string[0:40]
+            map_name = raw_name.replace('~', '').replace('`', ' ').strip()
+            listbox.insert(tk.END, f"{i+1:02d}: {map_name}")
+            level_names.append(map_name)
+
+        def on_load():
+            selection = listbox.curselection()
+            if not selection:
+                return
+            
+            selected_index = selection[0]
+            level_string = ORIGINAL_LEVELS[selected_index]
+            
+            if self.engine.verbose: print(f"GUI: Loading original level '{level_names[selected_index]}'")
+            new_map_data = load_as3_level(level_string)
+            self.engine = GameEngine(new_map_data, verbose=self.engine.verbose)
+            self.map_file = None # It's not from a file on disk
+            self.clear_tools() # Resets UI and redraws map
+            self.status_label.config(text=f"Loaded: {level_names[selected_index]}")
+            level_window.destroy()
+
+        load_button = tk.Button(level_window, text="Load Selected Level", command=on_load)
+        load_button.pack(pady=5, padx=10)
+        listbox.bind("<Double-1>", lambda e: on_load())
 
     # --- Rendering ---
 
@@ -366,6 +612,10 @@ class GameGUI:
         # New: Reset erase icon ID
         self.erase_icon_id = None
 
+        # New: Clear the transparent image cache at the start of each redraw
+        # to prevent memory leaks from old images.
+        self.transparent_image_cache.clear()
+
         # Changed: Re-create the floating cursor after clear if in a placement mode
         if self.placement_mode and not self.mouse_icon_id:
             img_key = None
@@ -389,14 +639,27 @@ class GameGUI:
 
                 # Base Fill
                 fill = COLOR_UNWALKABLE
+                outline_color = ""
+                outline_width = 0
+
                 if tile.tile_type == 'lever_door':
                     idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
                     door_color = LEVER_DOOR_COLORS[idx]
-                    fill = door_color
-                    if tile.is_open:
-                        fill = self.blend_colors(door_color, COLOR_WALKABLE, 0.4) 
-                elif tile.tile_type == 'gate': fill = COLOR_GATE
-                elif tile.tile_type != 'unwalkable': fill = COLOR_WALKABLE
+                    # Only fill with solid color if the door is CLOSED
+                    if not tile.is_open:
+                        fill = door_color
+                        outline_color = "black"
+                        outline_width = 2
+                    else:
+                        # If open, it's just a floor tile with an overlay, no solid fill or border
+                        fill = None
+                elif tile.tile_type == 'gate': 
+                    fill = COLOR_GATE 
+                    outline_color = "black"
+                    outline_width = 2
+                elif tile.tile_type != 'unwalkable':
+                    # Default to walkable, but set to None later if floor tile is drawn
+                    fill = COLOR_WALKABLE
                 
                 if map_data.start_tile == (r, c): fill = COLOR_START
                 if map_data.next_map_tile == (r, c): fill = COLOR_NEXT_MAP
@@ -406,7 +669,37 @@ class GameGUI:
                     if 'pit' in self.images: fill = None # Don't draw color if we have an image
                     else: fill = COLOR_PIT
 
-                self.canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline="")
+                # --- New: Draw floor tile image if available and tile is walkable ---
+                # Corrected: Also draw floor under open doors
+                is_walkable_base = tile.tile_type not in ['unwalkable', 'pit'] or (tile.tile_type == 'lever_door' and tile.is_open)
+                if 'floor_tile' in self.images and is_walkable_base:
+                    self.canvas.create_image(x0, y0, anchor=tk.NW, image=self.images['floor_tile'])
+                    # If this is a generic walkable tile, don't draw the solid color over it.
+                    if fill == COLOR_WALKABLE: fill = None
+
+                if fill:
+                    self.canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline_color, width=outline_width)
+                
+                # --- Corrected: Draw semi-transparent overlay for open doors ---
+                if tile.tile_type == 'lever_door' and tile.is_open:
+                    idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0 # Redundant but safe
+                    door_color_hex = LEVER_DOOR_COLORS[idx]
+
+                    # Create a unique key for the cache
+                    cache_key = f"door_{idx}_open"
+
+                    if cache_key not in self.transparent_image_cache:
+                        # Convert hex color to an RGBA tuple with 50% alpha
+                        h = door_color_hex.lstrip('#')
+                        rgba_color = tuple(int(h[i:i+2], 16) for i in (0, 2, 4)) + (128,) # 128/255 is ~50% alpha
+
+                        # Create a new image with this transparent color
+                        transparent_img = Image.new("RGBA", (TILE_SIZE, TILE_SIZE), rgba_color)
+                        self.transparent_image_cache[cache_key] = ImageTk.PhotoImage(transparent_img)
+                    
+                    # Draw the transparent image over the floor tile
+                    self.canvas.create_image(x0, y0, anchor=tk.NW, image=self.transparent_image_cache[cache_key])
+
 
                 # Grid Lines / Walls (Visual check only)
                 def is_wall(nr, nc):
@@ -429,14 +722,32 @@ class GameGUI:
                         bx = x0 + i * TILE_SIZE/4
                         self.canvas.create_line(bx, y0, bx, y1, fill="black", width=2)
 
-                if tile.icon_type == 'key':
-                    self.canvas.create_text(cx, cy, text="🔑", font=("Helvetica", TILE_SIZE//2))
-                elif tile.icon_type == 'loot':
-                    # Changed: Use the loaded loot image if available, otherwise fallback to text
+                # --- Headless Rendering Logic ---
+                if (r, c) == map_data.key_tile and 'key' not in self.engine.inventory:
+                    if 'key_item' in self.images:
+                        self.canvas.create_image(cx, cy, image=self.images['key_item'])
+                    else: # Fallback to text
+                        self.canvas.create_text(cx, cy, text="🔑", font=("Helvetica", TILE_SIZE//2))
+
+                # Corrected: Check the type of the placed item before drawing
+                if (r, c) in self.engine.active_loot or (self.engine.state == GameState.EDITING and self.engine.placed_items.get((r, c)) == 'loot'):
                     if 'loot_valid' in self.images:
                         self.canvas.create_image(cx, cy, image=self.images['loot_valid'])
                     else:
                         self.canvas.create_text(cx, cy, text="💰", font=("Helvetica", TILE_SIZE//2), fill="gold")
+                
+                if tile.tile_type == 'axe' and tile.pair_id is not None and (tile.pair_id in self.engine.uncollected_axes or self.engine.state == GameState.EDITING):
+                    img_key = f'axe_{tile.pair_id}'
+                    if img_key in self.images:
+                        self.canvas.create_image(cx, cy, image=self.images[img_key])
+                    else: # Fallback
+                        idx = tile.pair_id % len(OGRE_AXE_COLORS) if tile.pair_id is not None else 0
+                        self.canvas.create_text(cx, cy, text="A", font=("Arial", 12), fill=OGRE_AXE_COLORS[idx])
+
+                if tile.tile_type == 'ogre' and tile.is_alive and tile.pair_id is not None:
+                    img_key = f'ogre_{tile.pair_id}'
+                    if img_key in self.images:
+                        self.canvas.create_image(cx, cy, image=self.images[img_key])
 
                 if tile.tile_type == 'one_way_gate':
                     # Changed: Use OWG images if available
@@ -452,13 +763,35 @@ class GameGUI:
 
                 # Arrows (Priority)
                 if tile.arrow_tile:
-                    char = '↻' if tile.arrow_tile == 'right' else '↺'
-                    self.canvas.create_text(cx, cy, text=char, font=("Helvetica", TILE_SIZE//2, "bold"), fill="#333333")
+                    arrow_map = {
+                        'right': '→',
+                        'left': '←',
+                        'up': '↑',
+                        'down': '↓'
+                    }
+                    char = arrow_map.get(tile.arrow_tile)
+                    if char: self.canvas.create_text(cx, cy, text=char, font=("Helvetica", TILE_SIZE//2, "bold"), fill="#333333")
+
+        # Draw Boulders
+        if 'boulder' in self.images:
+            for boulder_state in self.engine.boulders:
+                r, c = boulder_state[0]
+                bx, by = c * TILE_SIZE + TILE_SIZE/2, r * TILE_SIZE + TILE_SIZE/2
+                self.canvas.create_image(bx, by, image=self.images['boulder'])
 
         # Draw Questy
         if self.engine.questy_pos:
             qr, qc = self.engine.questy_pos
             qx, qy = qc * TILE_SIZE + TILE_SIZE/2, qr * TILE_SIZE + TILE_SIZE/2
+
+            # Draw held axe under Questy
+            if self.engine.held_axe is not None:
+                axe_img_key = f'axe_{self.engine.held_axe}'
+                if axe_img_key in self.images:
+                    # Draw it slightly offset to look like it's being carried
+                    self.canvas.create_image(qx + 5, qy + 5, image=self.images[axe_img_key])
+
+            # Draw Questy
             facing = self.engine.questy_facing_direction
             if facing in self.images:
                 self.canvas.create_image(qx, qy, image=self.images[facing])
