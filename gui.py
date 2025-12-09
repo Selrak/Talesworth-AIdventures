@@ -66,6 +66,8 @@ class GameGUI:
         self.erase_icon_id = None
         # New: Cache for dynamically created transparent images
         self.transparent_image_cache = {}
+        # New: Track last mouse tile position for performance
+        self.last_mouse_tile = (-1, -1)
         
         self._load_assets()
         self._setup_ui()
@@ -337,18 +339,26 @@ class GameGUI:
                 self.canvas.delete(self.mouse_icon_id)
                 self.mouse_icon_id = None
 
-    def on_mouse_move(self, event):
+    def on_mouse_move(self, event, force_update=False):
         # Changed: Handle floating cursor position and tinting
         col = event.x // TILE_SIZE
         row = event.y // TILE_SIZE
+
+        # --- Performance Optimization ---
+        # Only run update logic if the mouse has moved to a new tile.
+        if not force_update and (row, col) == self.last_mouse_tile:
+            return
+        self.last_mouse_tile = (row, col)
 
         # --- New: Erase Logic ---
         # Check if the mouse is over a user-placed item.
         is_over_placed_item = (row, col) in self.engine.placed_items
 
         if is_over_placed_item:
-            # Show default cursor and hide placement tool
-            self.canvas.config(cursor='')
+            # Show default cursor and hide placement tool, but ONLY if not in an active placement mode.
+            # This prevents the cursor from reappearing right after placing an item.
+            if not self.placement_mode:
+                self.canvas.config(cursor='')
             if self.mouse_icon_id: self.canvas.itemconfig(self.mouse_icon_id, state='hidden')
             
             # Draw the erase 'X'
@@ -374,15 +384,14 @@ class GameGUI:
                 self.canvas.config(cursor='none') # Hide default cursor
 
         if self.mouse_icon_id and self.placement_mode in ('loot', 'one_way_gate'):
-            # Update position
-            self.canvas.coords(self.mouse_icon_id, event.x, event.y)
+            # --- Performance Optimization: Center the icon on the tile ---
+            # Instead of tracking exact mouse pixels, center the icon on the current tile.
+            center_x = col * TILE_SIZE + TILE_SIZE // 2
+            center_y = row * TILE_SIZE + TILE_SIZE // 2
+            self.canvas.coords(self.mouse_icon_id, center_x, center_y)
             
             # Always raise the icon to ensure it's on top of map elements
             self.canvas.tag_raise(self.mouse_icon_id)
-
-            # Check validity for Color Tinting
-            col = event.x // TILE_SIZE
-            row = event.y // TILE_SIZE
             
             is_valid = False
             valid_img_key, invalid_img_key = None, None
@@ -407,6 +416,9 @@ class GameGUI:
         if self.mouse_icon_id:
             self.canvas.itemconfig(self.mouse_icon_id, state='hidden')
         
+        # Reset last known tile to ensure the icon reappears immediately upon re-entry.
+        self.last_mouse_tile = (-1, -1)
+
         # Hide erase indicator
         if self.erase_icon_id:
             self.canvas.delete(*self.erase_icon_id)
@@ -420,14 +432,24 @@ class GameGUI:
 
         # --- New: Erase Action ---
         # If the click is on a tile with a user-placed item, remove it.
-        if (grid_y, grid_x) in self.engine.placed_items:
-            success = self.engine.remove_placed_item(grid_y, grid_x)
-            if success:
-                self._refresh_gui_state()
-                self.draw_map()
-                # Manually trigger a mouse move to update visuals under cursor
-                self.on_mouse_move(event)
-            return
+        if (grid_y, grid_x) in self.engine.placed_items: # Erase action
+            # Store the current placement mode to restore it after erasing.
+            # This handles the case where we erase while a tool is active.
+            mode_before_erase = self.placement_mode
+            
+            # Temporarily disable placement mode to ensure the correct cursor behavior.
+            self.placement_mode = None
+
+            success = self.engine.remove_placed_item(grid_y, grid_x) # Perform the erase.
+            
+            # Restore the original placement mode.
+            self.placement_mode = mode_before_erase
+
+            if success: # If erase was successful, refresh the UI.
+                self._refresh_gui_state() # Update buttons.
+                self.draw_map() # Redraw the map without the item.
+                self.on_mouse_move(event, force_update=True) # Force cursor/icon update.
+            return # End the click handler here.
 
         if not self.placement_mode: return
         
@@ -441,6 +463,8 @@ class GameGUI:
         if success:
             self._refresh_gui_state()
             self.draw_map()
+            # Manually trigger a mouse move to update visuals (like the erase 'X') under the cursor.
+            self.on_mouse_move(event, force_update=True)
 
     def clear_tools(self):
         self.engine.clear_placements()
