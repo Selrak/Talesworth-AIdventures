@@ -61,9 +61,9 @@ The list of possible tile keys is:
 - A for axe tile; An is the axe tile of pair number n.
 - D for lever door tiles; Dn is the door tile of pair number n.
 - E for lever tiles; En is the lever tile of pair number n.
-- B for boulders
+- B for boulders, Bx with x = n, e, s, w standing for north, east, south, west : this boulder starts to roll in the x direction.
 - → for OWGs
 
-Levels are described programatically in level.py where they can also be loaded from files that are parsed according to this key above.
+Levels are described programatically in level.py where they can also be loaded from files that are parsed according to this key above. level.py also allows to load the original levels from the game (stored in memory there).
 The game logic runs in engine.py, which can fully run one level given any loot bags / one way gates placements.
 The file gui.py provides a GUI for engine.py.

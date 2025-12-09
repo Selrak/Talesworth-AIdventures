@@ -25,15 +25,14 @@ class GameEngine:
         self.questy_facing_direction = 'right' # Default facing
         self.inventory = []
         
-        # Boulders: list of tuples: ( (r, c), 'direction' | None )
-        self.boulders = []
-        self._initialize_boulders()
-
         self.held_axe: int | None = None # pair_id of the held axe
         
         # Resources (Simulation Limits)
         self.available_loot = self.map_data.initial_loot
         self.available_gates = self.map_data.initial_gates
+        
+        # Boulders: list of tuples: ( (r, c), 'direction' | None )
+        self.boulders = []
         
         # Placed items tracker (must be initialized before _reset_transient_mechanics)
         self.placed_items = {}
@@ -41,17 +40,24 @@ class GameEngine:
         # Set initial state for doors, gates, etc.
         self._reset_transient_mechanics()
 
+        # Initialize boulders AFTER doors are set to their correct initial state.
+        self._initialize_boulders()
+
         # --- Headless State Tracking ---
         self.active_loot = set() # Positions of loot currently on the map
         self.uncollected_axes = set() # pair_ids of axes on the map
 
     def _initialize_boulders(self):
         """Sets up the initial state and direction of boulders."""
-        self.boulders = []
-        for r, c in self.map_data.boulders:
-            self.boulders.append(((r, c), self._get_boulder_initial_direction(r, c)))
+        self.boulders.clear()
+        # Iterate over the original boulder positions from the source map data
+        for r, c, direction in self._original_map_data.boulders:
+            # Direction is now explicit from MapData (loaded from AS3 or Level File)
+            self.boulders.append(((r, c), direction))
+            if self.verbose:
+                print(f"  [Boulder Init]: Boulder at ({r},{c}) starting with direction '{direction}'.")
 
-    # --- Loot Placement Methods (Requested) ---
+    # --- Loot Placement Methods ---
 
     def check_loot_validity(self, row: int, col: int) -> bool:
         """
@@ -265,32 +271,36 @@ class GameEngine:
         self.held_axe = None
         self.active_loot.clear()
         self.uncollected_axes.clear()
-        self._initialize_boulders()
         
         # For a hard reset, clear all placements and restore resource counts.
         self.placed_items.clear()
         self.available_loot = self.map_data.initial_loot
         self.available_gates = self.map_data.initial_gates
 
-        # This was missing: ensure doors, map gates, etc., are in their initial state.
+        # Re-apply user placements onto the fresh map data object.
+        # This is crucial so that subsequent initializations see the correct state.
+        for (r, c), item_type in saved_placements:
+            if item_type == 'loot':
+                self.request_loot_placement(r, c)
+            elif item_type == 'one_way_gate':
+                self.place_gate(r, c)
+
+        # This resets doors, ogres, etc., to their starting state on the fresh map.
         self._reset_transient_mechanics()
+        self._initialize_boulders()
 
     def _reset_transient_mechanics(self):
         # Close all lever doors
         for pos in self.map_data.lever_doors.values():
             self.map_data.get_tile(*pos).is_open = False
-        
-        # Reset all one-way gates to their initial state
+
+        # Reset one-way gates: map-loaded start closed, user-placed start open
         for r in range(self.map_data.rows):
             for c in range(self.map_data.cols):
-                t = self.map_data.get_tile(r, c)
-                if t.tile_type == 'one_way_gate': # Open all one-way gates
-                    if (r, c) in self.placed_items:
-                        # User-placed gates should always be open at the start of a run/reset.
-                        t.blocked = False
-                    else:
-                        # Original map gates should be closed.
-                        t.blocked = True
+                tile = self.map_data.get_tile(r, c)
+                if tile.tile_type == 'one_way_gate':
+                    # If it's a user-placed OWG, it starts open. Otherwise, it starts closed.
+                    tile.blocked = not ((r, c) in self.placed_items and self.placed_items[(r, c)] == 'one_way_gate')
 
         # Revive all ogres
         for pos in self.map_data.ogres.values():
@@ -320,35 +330,7 @@ class GameEngine:
         
         # Ogres block vision if alive
         if tile.tile_type == 'ogre' and tile.is_alive: return False
-
         return True
-
-    def _is_tile_statically_walkable(self, r: int, c: int) -> bool:
-        """
-        A simplified walkability check for determining initial paths, ignoring dynamic state.
-        Boulders should determine their path based on static walls only.
-        """
-        tile = self.map_data.get_tile(r, c)
-        if not tile or tile.tile_type == 'unwalkable':
-            return False
-        return True
-
-    def _get_boulder_initial_direction(self, r: int, c: int) -> str | None:
-        """Determines the starting direction for a boulder based on its tile."""
-        neighbors = {
-            'up': (r - 1, c), 'down': (r + 1, c),
-            'left': (r, c - 1), 'right': (r, c + 1)
-        }
-        # Use a static walkability check that ignores gates/doors for initial pathfinding
-        walkable_neighbors = [d for d, (nr, nc) in neighbors.items() if self._is_tile_statically_walkable(nr, nc)]
-
-        # Boulders only move if they start in a straight corridor
-        if len(walkable_neighbors) == 2:
-            d1, d2 = walkable_neighbors
-            opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
-            if opposite_map.get(d1) == d2:
-                return d1 # Start by moving in the first found direction
-        return None
 
     def _check_loot_distraction(self, r, c):
         """
@@ -392,6 +374,32 @@ class GameEngine:
                 
         return best_dir
 
+    def is_tile_walkable_for_boulder(self, r, c) -> bool:
+        """
+        Special walkability check for boulders.
+        Boulders treat closed doors, closed gates, and walls as blocked.
+        Boulders treat PITS as walkable (they fall in).
+        """
+        tile = self.map_data.get_tile(r, c)
+        if not tile: return False
+        
+        # Walls
+        if tile.tile_type == 'unwalkable': return False
+        
+        # Closed One-Way Gates (If it was previously closed by something)
+        if tile.blocked: return False 
+        
+        # Closed Lever Doors
+        if tile.tile_type == 'lever_door' and not tile.is_open: return False
+        
+        # Locked Gate (Questy needs key, Boulder does NOT have inventory)
+        # Assuming Boulders can't pass locked main gates unless opened?
+        # AS3 Logic: Only checks blocked floors. 
+        # But gate tile is 'gate'. If locked, it acts as a wall for entities usually.
+        if tile.tile_type == 'gate': return False 
+        
+        return True
+
     def is_tile_walkable(self, r, c) -> bool:
         # Standard movement walkability check
         tile = self.map_data.get_tile(r, c)
@@ -404,66 +412,165 @@ class GameEngine:
         return True
 
     def _move_boulders(self):
-        """Moves all boulders one step if possible."""
-        if not self.boulders:
-            return
+        """
+        Moves all boulders one step if possible using correct priority logic.
+        Refined Guide:
+        1. Check Arrow on current tile (if valid exit).
+        2. Check Forward.
+        3. Check Right.
+        4. Check Left.
+        5. Check Back.
+        6. Stay (Trapped).
+        """
+        if not self.boulders: return
 
-        current_boulder_positions = {b[0] for b in self.boulders}
+        # Store positions of boulders at the start of the tick to prevent overlap logic issues
+        # (Though boulders generally shouldn't pass through each other, simplistic collision
+        # is often just "don't enter occupied tile")
+        # For simplicity: Boulders can't enter a tile occupied by another boulder at START of tick.
+        occupied_by_boulders = {pos for pos, _ in self.boulders}
+        
         new_boulder_states = []
         
-        # --- Phase 1: Calculate next moves for all boulders ---
-        for i, (boulder_pos, direction) in enumerate(self.boulders):
-            if not direction: # This boulder is stationary
-                new_boulder_states.append((boulder_pos, direction))
+        deltas = {'up': (-1, 0), 'down': (1, 0), 'left': (0, -1), 'right': (0, 1)}
+        # Helper to get relative directions
+        directions_order = ['up', 'right', 'down', 'left'] # Clockwise
+        
+        def get_relative(curr_dir, rel):
+            idx = directions_order.index(curr_dir)
+            if rel == 'right': idx = (idx + 1) % 4
+            elif rel == 'left': idx = (idx - 1) % 4
+            elif rel == 'back': idx = (idx + 2) % 4
+            return directions_order[idx]
+
+        for i, (pos, direction) in enumerate(self.boulders):
+            if not direction:
+                # Should not happen with new init logic, but safe fallback
+                new_boulder_states.append((pos, direction))
                 continue
 
-            r, c = boulder_pos
+            r, c = pos
+            current_tile = self.map_data.get_tile(r, c)
             
-            # --- Attempt to move in the current direction ---
-            dr, dc = {'up': (-1, 0), 'down': (1, 0), 'left': (0, -1), 'right': (0, 1)}.get(direction, (0,0))
-            next_pos = (r + dr, c + dc)
+            # Determine the Desired Move Direction
+            move_dir = None
+            
+            # 1. Check Arrow (AS3: "prioritizes directional arrows")
+            # If current tile has an arrow and it points to a valid exit
+            if current_tile.arrow_tile:
+                arrow_dir = current_tile.arrow_tile
+                dr, dc = deltas[arrow_dir]
+                target = (r + dr, c + dc)
+                if self.is_tile_walkable_for_boulder(*target):
+                    move_dir = arrow_dir
+            
+            # 2. If no arrow move, try Forward
+            if not move_dir:
+                dr, dc = deltas[direction]
+                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
+                    move_dir = direction
+            
+            # 3. If blocked, try Right
+            if not move_dir:
+                right_dir = get_relative(direction, 'right')
+                dr, dc = deltas[right_dir]
+                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
+                    move_dir = right_dir
+            
+            # 4. If blocked, try Left
+            if not move_dir:
+                left_dir = get_relative(direction, 'left')
+                dr, dc = deltas[left_dir]
+                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
+                    move_dir = left_dir
+            
+            # 5. If blocked, try Back
+            if not move_dir:
+                back_dir = get_relative(direction, 'back')
+                dr, dc = deltas[back_dir]
+                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
+                    move_dir = back_dir
+            
+            # 6. If ALL blocked (Trapped), stay put, keep facing same way (Wakeup loop simulates by checking next tick)
+            if not move_dir:
+                new_boulder_states.append((pos, direction))
+                continue
 
-            # Collision check for the forward direction
-            is_forward_blocked = (
-                not self.is_tile_walkable(next_pos[0], next_pos[1]) or
-                next_pos in (current_boulder_positions - {boulder_pos})
-            )
+            # Calculate target position
+            dr, dc = deltas[move_dir]
+            target_pos = (r + dr, c + dc)
 
-            if not is_forward_blocked:
-                # Move is valid, update state
-                new_boulder_states.append((next_pos, direction))
-                if next_pos in self.active_loot:
-                    self.active_loot.remove(next_pos)
-                    if self.verbose: print(f"Game engine: Boulder destroyed loot at {next_pos}")
-            else:
-                # --- Blocked, so reverse direction and try again in the same tick ---
-                opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
-                new_direction = opposite_map.get(direction)
+            # --- Collision Check: Other Boulders ---
+            # Primitive conflict resolution: If target is occupied by another boulder's OLD position, don't move.
+            # (Refined logic would require resolving dependency chains, but simple blocking is safer for now)
+            if target_pos in occupied_by_boulders:
+                # Treat as a "Wall" -> Re-evaluate? 
+                # For now, just stay put but update facing direction to where we WANTED to go?
+                # Or just treat as transient block.
+                # AS3 logic usually processes entities sequentially or concurrently.
+                # Let's simple stay put if blocked by peer.
+                new_boulder_states.append((pos, move_dir)) # Turn to face the way we wanted
+                continue
 
-                # Recalculate next_pos based on the new direction
-                dr, dc = {'up': (-1, 0), 'down': (1, 0), 'left': (0, -1), 'right': (0, 1)}.get(new_direction, (0,0))
-                next_pos_reversed = (r + dr, c + dc)
+            # --- Commit Move ---
+            # Determine Interaction with Target Tile
+            target_tile = self.map_data.get_tile(*target_pos)
 
-                # Collision check for the reversed direction
-                is_reverse_blocked = (
-                    not self.is_tile_walkable(next_pos_reversed[0], next_pos_reversed[1]) or
-                    next_pos_reversed in (current_boulder_positions - {boulder_pos})
-                )
+            # If boulder moves off-map, it's destroyed.
+            if not target_tile:
+                if self.verbose: print(f"  [Boulder]: Fell off the map at {target_pos}.")
+                continue
 
-                if not is_reverse_blocked:
-                    new_boulder_states.append((next_pos_reversed, new_direction))
-                else: # Blocked in both directions, so it stays put but faces the new way
-                    new_boulder_states.append((boulder_pos, new_direction))
-        
-        # --- Phase 2: Commit the new states ---
-        # A simple assignment is fine here, but for more complex interactions (like
-        # two boulders trying to enter the same empty tile), a resolution step would be needed.
-        # For now, this is sufficient as the primary check is against current positions.
+            # A. Pit Interaction
+            if target_tile.tile_type == 'pit':
+                if self.verbose: print(f"  [Boulder]: Fell into pit at {target_pos}.")
+                # Boulder destroyed. Do not add to new_boulder_states.
+                continue 
+            
+            # B. Mechanics Interaction (Plate, Lever, Gate, Ogre)
+            self._trigger_boulder_interactions(target_pos, target_tile)
+            
+            # Add to new state
+            new_boulder_states.append((target_pos, move_dir))
+
         self.boulders = new_boulder_states
+
+    def _trigger_boulder_interactions(self, pos, tile):
+        """Handle side effects of a boulder entering a tile."""
+        r, c = pos
+        
+        # 1. Kill Ogre
+        if tile.tile_type == 'ogre' and tile.is_alive:
+            tile.is_alive = False
+            if self.verbose: print(f"  [Boulder]: Crushed ogre at {pos}.")
+            
+        # 2. Trigger Plate
+        if tile.tile_type == 'plate':
+            # Simplified: Need mechanism to fire arrow.
+            # Engine currently doesn't simulate arrow projectiles dynamically?
+            # Assuming 'plate' logic needs to be robust. 
+            # For now, just log it. Engine needs 'Arrow' entity support for full implementation.
+            pass 
+
+        # 3. Trigger Lever
+        if tile.tile_type == 'lever' and tile.pair_id is not None:
+            if tile.pair_id in self.map_data.lever_doors:
+                dr, dc = self.map_data.lever_doors[tile.pair_id]
+                dt = self.map_data.get_tile(dr, dc)
+                dt.is_open = not dt.is_open
+                if self.verbose: print(f"  [Boulder]: Flipped lever {tile.pair_id}.")
+
+        # 4. Close One-Way Gate
+        if tile.tile_type == 'one_way_gate':
+            if not tile.blocked:
+                tile.blocked = True
+                if self.verbose: print(f"  [Boulder]: Closed one-way gate at {pos}.")
 
     def _check_boulder_collisions(self):
         """Checks if Questy has been hit by a boulder after movement."""
-        boulder_positions = {tuple(b[0]) for b in self.boulders}
+        # This needs to handle the case where self.questy_pos is None during reset
+        if self.questy_pos is None: return False
+        boulder_positions = {pos for pos, _ in self.boulders}
         if self.questy_pos in boulder_positions:
             self.state = GameState.LOST
             self.status_message = "Crushed by a boulder!"
@@ -480,11 +587,11 @@ class GameEngine:
         if self.state != GameState.RUNNING:
             return
 
-        # --- 0. Move Boulders First ---
+        # --- 0. Move Boulders & Check for Immediate Collision ---
+        if self.verbose: print("--- Boulder Phase ---")
         self._move_boulders()
         if self._check_boulder_collisions():
             return # Questy was crushed, stop the tick
-
 
         r, c = self.questy_pos
         current_tile = self.map_data.get_tile(r, c)

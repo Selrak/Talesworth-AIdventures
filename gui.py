@@ -231,6 +231,7 @@ class GameGUI:
         # Left Sidebar
         self.left_frame = tk.Frame(self.root, width=150, height=650, bg="#D2B48C")
         self.left_frame.pack(side=tk.LEFT, fill=tk.Y)
+        self.left_frame.pack_propagate(False) # This is the fix!
 
         tk.Button(self.left_frame, text="CLEAR TOOLS", command=self.clear_tools).pack(pady=5, padx=10, fill=tk.X)
 
@@ -261,9 +262,15 @@ class GameGUI:
         tk.Button(self.speed_frame, text="<<", command=lambda: self.change_speed(-0.5)).pack(side=tk.LEFT)
         tk.Button(self.speed_frame, text=">>", command=lambda: self.change_speed(0.5)).pack(side=tk.LEFT)
 
-        # Status Bar
-        self.status_label = tk.Label(self.left_frame, text=self.engine.status_message, bg="#D2B48C", font=("Arial", 10, "bold"))
-        self.status_label.pack(side=tk.BOTTOM, pady=20)
+        # Status Label
+        # This label is packed from the bottom, allowing it to expand upwards.
+        # The widgets above it are packed from the top, creating a natural boundary.
+        self.status_label = tk.Label(
+            self.left_frame, text=self.engine.status_message, bg="#D2B48C",
+            font=("Arial", 10, "bold"), justify=tk.LEFT, anchor='sw',
+            wraplength=130 # 150 (frame width) - 20 (padx)
+        )
+        self.status_label.pack(side=tk.BOTTOM, pady=20, padx=10, fill=tk.X)
 
         # Main Canvas
         self.canvas = tk.Canvas(self.root, width=700, height=650, bg="#ADD8E6")
@@ -506,7 +513,38 @@ class GameGUI:
                 label = tk.Label(self.inventory_frame, bg="#F5F5DC", font=("Helvetica", 16), **item_data)
                 label.pack(side=tk.LEFT, padx=5, pady=5)
 
-        self.status_label.config(text=self.engine.status_message)
+        # --- Update status label with more accurate cropping ---
+        # This logic respects the "expand upwards" requirement.
+        # The maximum height is determined by the space between the status label and the speed buttons.
+        # A font-based calculation is more robust than character counting.
+        from tkinter.font import Font
+
+        font = Font(font=self.status_label.cget("font"))
+        line_height = font.metrics("linespace")
+        max_height = 80 # Approximate max height in pixels before hitting speed buttons.
+        max_lines = max_height // line_height
+
+        message = self.engine.status_message
+        words = message.split(' ')
+        lines = []
+        current_line = ""
+        for word in words:
+            if font.measure(current_line + " " + word) < self.status_label.cget("wraplength"):
+                current_line += " " + word if current_line else word
+            else:
+                lines.append(current_line)
+                current_line = word
+        lines.append(current_line)
+
+        if len(lines) > max_lines:
+            # Re-join the allowed lines and find the character limit to crop the original message.
+            allowed_text = "\n".join(lines[:max_lines])
+            # We crop the original message to preserve word integrity at the end.
+            # The length of the joined lines gives a good crop point.
+            crop_point = len(allowed_text) - 3 # Leave space for "..."
+            message = self.engine.status_message[:crop_point] + "..."
+
+        self.status_label.config(text=message)
 
     def game_loop(self):
         if self.engine.state == GameState.RUNNING:
@@ -792,7 +830,7 @@ class GameGUI:
                     if char: self.canvas.create_text(cx, cy, text=char, font=("Helvetica", TILE_SIZE//2, "bold"), fill="#333333")
 
         # Draw Boulders
-        if 'boulder' in self.images:
+        if 'boulder' in self.images and self.engine.boulders:
             for boulder_state in self.engine.boulders:
                 r, c = boulder_state[0]
                 bx, by = c * TILE_SIZE + TILE_SIZE/2, r * TILE_SIZE + TILE_SIZE/2
