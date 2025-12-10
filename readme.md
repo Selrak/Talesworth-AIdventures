@@ -23,7 +23,8 @@ Levels contain:
 - Pairs of lever doors + levers. Lever doors are tiles that are either open and thus walkable or closed and not walkable. They all begin closed at level startup. Walking on a lever tile toggles the door status between open and closed (lever tiles are always walkable). Doors + lever always come in pairs, recognized by a common color on the display. Neither door nor lever tiles accept items.
 - Pairs of ogre + axe tiles: recognized to belong to the same pair by their color. When walking on an axe tile, Questy picks up the axe from that tile. If he already has an axe then he drops it back at this tile, as he can only hold one axe at a time. When walking on an ogre tile, if the ogre is alive: if Questy has got the corresponding axe from the pair then the ogre is killed forever (until reset), it visually disappears from the tile and the tile becomes simply walkable. If Questy does NOT have the corresponding axe then the ogre kills him.
 
-Possible colors for pairs (ogre+axe, door+lever) are the usual 6: magenta, cyan, yellow, red, green, blue. Order for ogres is GRBYCM and for doors the reverse. In the original game, there are only green enemies (called ogres) and red enemies (called hobgoblins) but in this clone we'll allow for more than just that and call them all ogres.
+Possible colors for pairs (ogre+axe, door+lever) are the usual 6: magenta, cyan, yellow, red, green, blue. Order for ogres is GRBYCM and for doors is Magenta, Yellow, Cyan, Blue, Red, Green. In the original game, there are only green enemies (called ogres) and red enemies (called hobgoblins) but in this clone we'll allow for more than just that and call them all ogres.
+
 
 Game dynamics:
 Questy decides his next move based on the *current* state of his neighboring tiles. He does not store a predefined path; he reacts to the world step-by-step.
@@ -37,9 +38,7 @@ Questy decides his next move based on the *current* state of his neighboring til
 3.  **Determine Move:**
     * **Dead End:** If only one neighbor is walkable (the one he came from), he turns around.
     * **Corridor:** If two neighbors are walkable, he continues forward (avoiding the tile he just came from).
-    * **T-Junction (3 walkable neighbors):** Questy checks the priority indicator ("Arrow Tile") painted on the floor:
-        * If 'R': He turns Right relative to his current facing direction.
-        * If 'L': He turns Left relative to his current facing direction.
+    * **T-Junction (3 walkable neighbors) or "arrow tiles":** If Questy arrives tom teh "stem" of the T, and has a choice to go left or right, he checks the arrow direction and prioritizes this direction. If he arrives from either branch he continues straight if possible, else takes the turn.
         * (If no arrow is present or he enters from the side, he defaults to straight).
     * **Crossroads (4 walkable neighbors):** He moves straight ahead.
 
@@ -52,9 +51,8 @@ The list of possible tile keys is:
 - * for a pit tile
 - G for the gate tile (locked)
 - K for the tile with the key in it.
-- For tiles with 3 open sides, if arriving from the side opposite of the only closed side:
-    - R: "arrowTile" is right
-    - L: "arrowTile" is left
+- For arrow tiles:
+    - Zx: "arrowTile" is x, where x is one of n, s, e, w (north, south, east, west). These tiles are always walkable.
 - P for plate tiles; Pn is the plate tile of the death trap number n
 - H for shooter tiles; Hnm is the shooter of death trap number n. The shooter is located on side m.
 - T for ogre tiles; Tn is the ogre tile of pair number n.

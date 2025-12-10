@@ -1,6 +1,7 @@
 import tkinter as tk
 import sys
 import io
+import re
 import json
 import os
 from engine import GameEngine, GameState
@@ -28,7 +29,7 @@ COLOR_NEXT_MAP = "#DAA520"
 COLOR_GATE = "#A9A9A9"        
 COLOR_KEY_TEXT = "#FFD700"    
 COLOR_GRID_LINE = "#000000"   
-LEVER_DOOR_COLORS = ["#FF00FF", "#00FFFF", "#FFFF00", "#0000FF", "#FF0000", "#00FF00"]
+LEVER_DOOR_COLORS = ["#FF00FF", "#FFFF00", "#00FFFF", "#0000FF", "#FF0000", "#00FF00"]
 OGRE_AXE_COLORS = ["#00FF00", "#FF0000", "#0000FF", "#FFFF00", "#00FFFF", "#FF00FF"] # GRBYCM
 ICON_DISPLAY_MAP = {'key': '🔑'}
 CONFIG_FILE = "gui_config.json"
@@ -43,26 +44,36 @@ class GameGUI:
         self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
 
         # Initialize Engine
+        map_data = None
         if map_file:
-            try:
-                map_data = load_level_from_file(map_file, verbose=verbose)
-            except Exception as e:
-                print(f"Error loading level '{map_file}': {e}")
-                print("Loading default level instead.")
-                map_data = load_default_level()
-        else:
+            match = re.match(r"original-level-(\d+)", map_file)
+            if match:
+                try:
+                    level_num = int(match.group(1))
+                    if 1 <= level_num <= len(ORIGINAL_LEVELS):
+                        level_string = ORIGINAL_LEVELS[level_num - 1]
+                        map_data = load_as3_level(level_string)
+                    else:
+                        print(f"Error: Original level number {level_num} is out of range (1-{len(ORIGINAL_LEVELS)}).")
+                except (ValueError, IndexError):
+                     print(f"Error: Invalid original level number specified in '{map_file}'.")
+            else: # It's a file path
+                try:
+                    map_data = load_level_from_file(map_file, verbose=verbose)
+                except Exception as e:
+                    print(f"Error loading level from file '{map_file}': {e}")
+        
+        if not map_data:
+            print("Loading default level instead.")
             map_data = load_default_level()
 
         self.engine = GameEngine(map_data, verbose=verbose)
         self.play_speed = 10.0
         self.placement_mode = None
-        self.map_file = map_file # Store the map file path
-        
-        # Changed: Generic images dictionary to hold Questy and Loot assets
+        self.map_file = map_file
         self.images = {}
-        # Changed: ID for the floating mouse cursor on the canvas
         self.mouse_icon_id = None 
-        # New: ID for the erase cross icon
+        # ID for the erase cross icon
         self.erase_icon_id = None
         # New: Cache for dynamically created transparent images
         self.transparent_image_cache = {}
@@ -86,7 +97,7 @@ class GameGUI:
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/Questy.png not found. Using placeholders.")
 
-        # Changed: Load Loot Bag + Red Tinted Version for invalid placement
+        # Load Loot Bag + Red Tinted Version for invalid placement
         try:
             # Using 421_loot.png as requested
             loot_img = Image.open("graphics/421_loot.png") 
@@ -107,7 +118,7 @@ class GameGUI:
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/421_loot.png not found. Loot cursor will be missing.")
 
-        # Changed: Load and compose One-Way Gate images
+        # Load and compose One-Way Gate images
         try:
             bar_img = Image.open("graphics/owg_bars.png").convert("RGBA")
             bar_img = bar_img.resize((TILE_SIZE, TILE_SIZE), Image.Resampling.LANCZOS)
@@ -140,7 +151,7 @@ class GameGUI:
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/owg_bars.png not found. OWG will be text.")
 
-        # Load Pit Image
+        # Load Pit image
         try:
             pit_img = Image.open("graphics/pit.png")
             pit_img = pit_img.resize((TILE_SIZE, TILE_SIZE), Image.Resampling.LANCZOS)
@@ -148,7 +159,7 @@ class GameGUI:
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/pit.png not found. Pits will be drawn as solid color.")
         
-        # --- New: Load Axe and Ogre assets ---
+        # Load Axe and Ogre assets
         axe_files = {
             0: "graphics/411_axeGreen.png", # Green
             1: "graphics/412_axeRed.png",   # Red
@@ -183,7 +194,7 @@ class GameGUI:
             except FileNotFoundError:
                 if self.engine.verbose: print(f"GUI : Warning: Ogre graphics not found for pair {i}: {body_file}, {arm_file}")
 
-        # --- New: Load Boulder asset ---
+        # Load Boulder asset
         try:
             boulder_img = Image.open("graphics/243.png").convert("RGBA")
             boulder_img.thumbnail((TILE_SIZE - 4, TILE_SIZE - 4), Image.Resampling.NEAREST)
@@ -191,7 +202,7 @@ class GameGUI:
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/243.png not found. Boulders will not be drawn.")
 
-        # --- New: Load Floor Tile asset (SVG) ---
+        # Load Floor Tile asset (SVG)
         try:
             # Use cairosvg to convert SVG to PNG in memory
             png_data = cairosvg.svg2png(url="graphics/floor_tile.svg", output_width=TILE_SIZE, output_height=TILE_SIZE)
@@ -201,8 +212,7 @@ class GameGUI:
             if self.engine.verbose: 
                 print(f"GUI : Warning: Could not load 'graphics/floor_tile.svg'. Using solid color fallback. Error: {e}")
 
-
-        # --- New: Load Key asset ---
+        # Load Key asset
         try:
             # Load the original key image
             key_img = Image.open("graphics/408_key01.png").convert("RGBA")
@@ -228,6 +238,36 @@ class GameGUI:
         for i in self.engine.map_data.axes.keys():
             if f'axe_{i}' in self.images:
                 self.images['axe_inventory'][i] = self.images[f'axe_{i}']
+
+        # Load Arrow Trap assets
+        try:
+            plate_img = Image.open("graphics/402_plate.png").convert("RGBA")
+            plate_img.thumbnail((TILE_SIZE, TILE_SIZE), Image.Resampling.NEAREST)
+            self.images['plate'] = ImageTk.PhotoImage(plate_img)
+        except FileNotFoundError:
+            if self.engine.verbose: print("GUI : Warning: graphics/402_plate.png not found.")
+
+        try:
+            shooter_img = Image.open("graphics/400_arrowShooter.png").convert("RGBA")
+            shooter_img.thumbnail((TILE_SIZE, TILE_SIZE), Image.Resampling.NEAREST)
+            self.images['shooter'] = ImageTk.PhotoImage(shooter_img)
+        except FileNotFoundError:
+            if self.engine.verbose: print("GUI : Warning: graphics/400_arrowShooter.png not found.")
+
+        try:
+            arrow_img = Image.open("graphics/341_arrow.png").convert("RGBA")
+            base_arrow_size = (TILE_SIZE - 10, TILE_SIZE - 10)
+            arrow_img.thumbnail(base_arrow_size, Image.Resampling.NEAREST)
+            
+            # Cache rotated versions of the arrow image
+            rotation_map = {'up': 0, 'right': -90, 'down': 180, 'left': 90}
+            for direction, angle in rotation_map.items():
+                rotated_pil = arrow_img.rotate(angle, expand=True)
+                # Re-thumbnail after rotation if expand=True changes dimensions significantly
+                rotated_pil.thumbnail(base_arrow_size, Image.Resampling.NEAREST)
+                self.images[f'arrow_{direction}'] = ImageTk.PhotoImage(rotated_pil)
+        except FileNotFoundError:
+            if self.engine.verbose: print("GUI : Warning: graphics/341_arrow.png not found.")
 
     def _setup_ui(self):
         # Left Sidebar
@@ -278,13 +318,10 @@ class GameGUI:
         self.canvas = tk.Canvas(self.root, width=700, height=650, bg="#ADD8E6")
         self.canvas.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
         self.canvas.bind("<Button-1>", self.on_canvas_click)
-        # Changed: Added Motion binding to track mouse for floating cursor
         self.canvas.bind("<Motion>", self.on_mouse_move)
-        # New: Add Leave binding to hide cursor when mouse exits canvas
         self.canvas.bind("<Leave>", self.on_mouse_leave)
-        # New: Add F5 binding to reload the level
         self.root.bind("<F5>", self.reload_level)
-        # New: Add F6 binding to show original levels menu
+        # Add F6 binding to show original levels menu
         self.root.bind("<F6>", self.show_original_levels_menu)
 
     def _load_window_geometry(self):
@@ -315,7 +352,7 @@ class GameGUI:
     # --- Interaction Methods ---
 
     def set_placement_mode(self, mode):
-        # New: Do not enter placement mode if no items are available for that mode.
+        # Do not enter placement mode if no items are available for that mode.
         if mode == 'loot' and self.engine.available_loot <= 0:
             return
         if mode == 'one_way_gate' and self.engine.available_gates <= 0:
@@ -323,7 +360,7 @@ class GameGUI:
 
         self.placement_mode = mode
         
-        # Changed: Hide system cursor if we are drawing our own image cursor
+        # Hide system cursor if we are drawing our own image cursor
         if (mode == 'loot' and 'loot_valid' in self.images) or \
            (mode == 'one_way_gate' and 'owg_placed' in self.images):
             self.canvas.config(cursor='none')
@@ -340,17 +377,16 @@ class GameGUI:
                 self.mouse_icon_id = None
 
     def on_mouse_move(self, event, force_update=False):
-        # Changed: Handle floating cursor position and tinting
         col = event.x // TILE_SIZE
         row = event.y // TILE_SIZE
 
-        # --- Performance Optimization ---
+        # Performance Optimization
         # Only run update logic if the mouse has moved to a new tile.
         if not force_update and (row, col) == self.last_mouse_tile:
             return
         self.last_mouse_tile = (row, col)
 
-        # --- New: Erase Logic ---
+        # Erase Logic
         # Check if the mouse is over a user-placed item.
         is_over_placed_item = (row, col) in self.engine.placed_items
 
@@ -369,7 +405,7 @@ class GameGUI:
             if self.erase_icon_id: self.canvas.delete(*self.erase_icon_id); self.erase_icon_id = None
             if self.mouse_icon_id: self.canvas.itemconfig(self.mouse_icon_id, state='normal')
 
-        # --- New: Control cursor visibility based on item count (Corrected Position) ---
+        # Control cursor visibility based on item count
         # If in a placement mode but no items are left, hide our custom cursor and show the default one.
         should_hide_cursor = (self.placement_mode == 'loot' and self.engine.available_loot <= 0) or \
                              (self.placement_mode == 'one_way_gate' and self.engine.available_gates <= 0)
@@ -384,7 +420,7 @@ class GameGUI:
                 self.canvas.config(cursor='none') # Hide default cursor
 
         if self.mouse_icon_id and self.placement_mode in ('loot', 'one_way_gate'):
-            # --- Performance Optimization: Center the icon on the tile ---
+            # Center the icon on the tile
             # Instead of tracking exact mouse pixels, center the icon on the current tile.
             center_x = col * TILE_SIZE + TILE_SIZE // 2
             center_y = row * TILE_SIZE + TILE_SIZE // 2
@@ -430,7 +466,7 @@ class GameGUI:
         
         success = False
 
-        # --- New: Erase Action ---
+        # Erase Action
         # If the click is on a tile with a user-placed item, remove it.
         if (grid_y, grid_x) in self.engine.placed_items: # Erase action
             # Store the current placement mode to restore it after erasing.
@@ -453,7 +489,7 @@ class GameGUI:
 
         if not self.placement_mode: return
         
-        # Changed: Use specific request method for loot
+        # Use specific request method for loot
         if self.placement_mode == 'loot':
             success = self.engine.request_loot_placement(grid_y, grid_x)
         # Fallback for gates (using old generic place_item or specific if added)
@@ -504,7 +540,7 @@ class GameGUI:
         self.loot_btn.config(text=f"$ x {self.engine.available_loot}")
         self.gate_btn.config(text=f"↑ x {self.engine.available_gates}")
 
-        # New: Disable/enable placement buttons based on available count.
+        # Disable/enable placement buttons based on available count.
         self.loot_btn.config(state=tk.NORMAL if self.engine.available_loot > 0 else tk.DISABLED)
         self.gate_btn.config(state=tk.NORMAL if self.engine.available_gates > 0 else tk.DISABLED)
 
@@ -512,7 +548,7 @@ class GameGUI:
         
         # --- New: Redraw Inventory with Images ---
         # Clear previous inventory items
-        for widget in self.inventory_frame.winfo_children():
+        for widget in self.inventory_frame.winfo_children(): # Clear previous inventory items
             widget.destroy()
 
         inventory_items = []
@@ -537,7 +573,7 @@ class GameGUI:
                 label = tk.Label(self.inventory_frame, bg="#F5F5DC", font=("Helvetica", 16), **item_data)
                 label.pack(side=tk.LEFT, padx=5, pady=5)
 
-        # --- Update status label with more accurate cropping ---
+        # Update status label with more accurate cropping
         # This logic respects the "expand upwards" requirement.
         # The maximum height is determined by the space between the status label and the speed buttons.
         # A font-based calculation is more robust than character counting.
@@ -615,7 +651,7 @@ class GameGUI:
     def show_original_levels_menu(self, event=None):
         """Creates and displays a Toplevel window to select an original level."""
         if self.engine.state == GameState.RUNNING:
-            if self.engine.verbose: print("GUI: Cannot open level select while simulation is running.")
+            if self.engine.verbose: print("GUI: Cannot open level select while simulation is running.") # Prevent opening during simulation
             return
 
         level_window = tk.Toplevel(self.root)
@@ -688,9 +724,7 @@ class GameGUI:
     def draw_map(self):
         self.canvas.delete("all")
         
-        # Changed: Reset the mouse icon ID since "all" was deleted.
         self.mouse_icon_id = None
-        # New: Reset erase icon ID
         self.erase_icon_id = None
 
         # New: Clear the transparent image cache at the start of each redraw
@@ -758,7 +792,7 @@ class GameGUI:
                     # If this is a generic walkable tile, don't draw the solid color over it.
                     if fill == COLOR_WALKABLE: fill = None
 
-                if fill:
+                if fill: # Draw the base tile color
                     self.canvas.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline_color, width=outline_width)
                 
                 # --- Corrected: Draw semi-transparent overlay for open doors ---
@@ -808,7 +842,7 @@ class GameGUI:
                     if 'key_item' in self.images:
                         self.canvas.create_image(cx, cy, image=self.images['key_item'])
                     else: # Fallback to text
-                        self.canvas.create_text(cx, cy, text="🔑", font=("Helvetica", TILE_SIZE//2))
+                        self.canvas.create_text(cx, cy, text="🔑", font=("Helvetica", TILE_SIZE//2)) # Draw key emoji
 
                 # Corrected: Check the type of the placed item before drawing
                 if (r, c) in self.engine.active_loot or (self.engine.state == GameState.EDITING and self.engine.placed_items.get((r, c)) == 'loot'):
@@ -831,7 +865,7 @@ class GameGUI:
                         self.canvas.create_image(cx, cy, image=self.images[img_key])
 
                 if tile.tile_type == 'one_way_gate':
-                    # Changed: Use OWG images if available
+                    # Use OWG images if available
                     if 'owg_placed' in self.images and 'owg_blocked' in self.images:
                         img_key = 'owg_blocked' if tile.blocked else 'owg_placed'
                         self.canvas.create_image(cx, cy, image=self.images[img_key])
@@ -841,9 +875,26 @@ class GameGUI:
                 if tile.tile_type == 'lever':
                     idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
                     self.canvas.create_oval(cx-10, cy-10, cx+10, cy+10, fill=LEVER_DOOR_COLORS[idx], outline="black", width=2)
+                
+                if tile.tile_type == 'plate' and 'plate' in self.images:
+                    self.canvas.create_image(cx, cy, image=self.images['plate'])
+
+                if tile.tile_type == 'shooter' and 'shooter' in self.images:
+                    # Rotate the shooter image based on its firing side
+                    shooter_img = self.images['shooter']
+                    if tile.firing_side:
+                        rotation_map = {'up': 0, 'right': -90, 'down': 180, 'left': 90}
+                        angle = rotation_map.get(tile.firing_side, 0)
+                        # We need to rotate the source PIL image and create a new PhotoImage
+                        rotated_pil = Image.open("graphics/400_arrowShooter.png").convert("RGBA")
+                        rotated_pil.thumbnail((TILE_SIZE, TILE_SIZE), Image.Resampling.NEAREST)
+                        rotated_pil = rotated_pil.rotate(angle)
+                        shooter_img = ImageTk.PhotoImage(rotated_pil)
+                        self.images[f'shooter_{tile.firing_side}'] = shooter_img # Cache it
+                    self.canvas.create_image(cx, cy, image=self.images.get(f'shooter_{tile.firing_side}', shooter_img))
 
                 # Arrows (Priority)
-                if tile.arrow_tile:
+                if tile.arrow_tile: # Arrows
                     arrow_map = {
                         'right': '→',
                         'left': '←',
@@ -859,6 +910,14 @@ class GameGUI:
                 r, c = boulder_state[0]
                 bx, by = c * TILE_SIZE + TILE_SIZE/2, r * TILE_SIZE + TILE_SIZE/2
                 self.canvas.create_image(bx, by, image=self.images['boulder'])
+
+        # Draw Arrows
+        if 'arrow_up' in self.images and self.engine.arrows: # Check for a specific loaded arrow asset
+            for arrow in self.engine.arrows:
+                r, c = arrow.pos
+                ax, ay = c * TILE_SIZE + TILE_SIZE/2, r * TILE_SIZE + TILE_SIZE/2
+                # Use cached rotated image
+                self.canvas.create_image(ax, ay, image=self.images.get(f'arrow_{arrow.direction}'))
 
         # Draw Questy
         if self.engine.questy_pos:

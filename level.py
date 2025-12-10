@@ -90,7 +90,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     if not any(line.strip() for line in all_lines):
         raise ValueError("Level file is empty or contains only whitespace.")
 
-    # --- New: Parse resource header ---
+    # Parse resource header
     has_resource_header = False # Changed to False
     first_map_line_index = 0
 
@@ -113,14 +113,14 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     initial_loot = int(match.group(1))
     initial_gates = int(match.group(2))
     raw_lines = [line for line in all_lines[first_map_line_index:] if line.strip()]
-    # Parsing logic matches the original Python file
-    TYPE_CHARS = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'R', 'L', 'P', 'H', 'T', 'A', 'D', 'E', '*', 'B', '→'}
+    # TYPE_CHARS_FOR_SLOTTING defines the characters that mark the beginning of a new tile slot. It must include 'Z' for the new arrow tile syntax.
+    TYPE_CHARS_FOR_SLOTTING = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'P', 'H', 'T', 'A', 'D', 'E', '*', 'B', '→', 'Z'}
     parsed_slots = []
     for line in raw_lines:
         slots = []
         cur = ""
         for char in line:
-            if char in TYPE_CHARS and cur:
+            if char in TYPE_CHARS_FOR_SLOTTING and cur:
                 slots.append(cur)
                 cur = ""
             cur += char
@@ -140,13 +140,11 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     map_data.initial_loot = initial_loot
     map_data.initial_gates = initial_gates
     
-    start_pos = None
-    finish_pos = None
-    gate_pos = None
-    key_pos = None
-    priority_cells = []
-
-    for r, line in enumerate(parsed_slots):
+    start_pos: tuple[int, int] | None = None
+    finish_pos: tuple[int, int] | None = None
+    gate_pos: tuple[int, int] | None = None
+    key_pos: tuple[int, int] | None = None
+    for r, line in enumerate(parsed_slots): # Iterate through each row and column of the parsed map
         for c, raw_slot in enumerate(line):
             slot = (raw_slot + "   ")[:4]
             t_char, id_char, f_char = slot[0], slot[1], slot[2]
@@ -154,21 +152,27 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             tile = map_data.get_tile(r, c)
             tile_type = 'unwalkable'
 
-            if t_char in ('.', 'O', 'S', 'F', 'R', 'L', 'K', 'B'): tile_type = 'walkable'
+            if t_char in ('.', 'O', 'S', 'F', 'K', 'B'): tile_type = 'walkable'
             elif t_char == 'G': tile_type = 'gate'
             elif t_char == 'D': tile_type = 'lever_door'
             elif t_char == 'T': tile_type = 'ogre'
             elif t_char == 'A': tile_type = 'axe'
             elif t_char == 'E': tile_type = 'lever'
             elif t_char == 'P': tile_type = 'plate'
-            elif t_char == 'H': tile_type = 'shooter'
+            elif t_char == 'H': tile_type = 'shooter' # Shooter tile
             elif t_char == '*': tile_type = 'pit'
             elif t_char == '→':
                 tile_type = 'one_way_gate'
                 tile.blocked = True # OWGs loaded from map files start closed
+            elif t_char == 'Z': # Arrow Tile
+                tile_type = 'walkable' # Arrow tiles are always walkable
+                dir_map = {'n': 'up', 's': 'down', 'e': 'right', 'w': 'left'} # Map char to direction string
+                direction = dir_map.get(id_char, None)
+                if direction:
+                    tile.set_arrow_tile(direction)
 
             tile.tile_type = tile_type
-
+            
             if t_char == 'S':
                 if start_pos: raise ValueError(f"Multiple start tiles ('S') found. Only one is allowed. Found at {start_pos} and ({r},{c}).")
                 start_pos = (r, c)
@@ -178,18 +182,24 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             elif t_char == 'B': 
                 # Parse Boulder Direction from id_char (n, e, s, w)
                 # Defaults to None if missing, but readme implies strict keys for directions
-                dir_map = {'n': 'up', 'e': 'right', 's': 'down', 'w': 'left'}
+                dir_map = {'n': 'up', 'e': 'right', 's': 'down', 'w': 'left'} # Map char to direction string
                 direction = dir_map.get(id_char, None)
                 map_data.boulders.append((r, c, direction))
                 
             elif t_char == 'G': 
                 if gate_pos: raise ValueError(f"Multiple gates ('G') found. Only one is allowed. Found at {gate_pos} and ({r},{c}).")
                 gate_pos = (r, c)
-            elif t_char == 'K': 
-                if key_pos: raise ValueError(f"Multiple keys ('K') found. Only one is allowed. Found at {key_pos} and ({r},{c}).")
+            elif t_char == 'K':
+                if key_pos: raise ValueError(f"Multiple keys ('K') found. Only one is allowed. Found at {key_pos} and ({r},{c}).") # Key tile
                 key_pos = (r, c)
-            elif t_char in ('R', 'L'): priority_cells.append((r, c, t_char))
-
+            elif t_char == 'Z': # New: Arrow Tile
+                dir_map = {'n': 'up', 's': 'down', 'e': 'right', 'w': 'left'}
+                direction = dir_map.get(id_char, None)
+                if direction:
+                    tile.set_arrow_tile(direction)
+                else:
+                    raise ValueError(f"Invalid direction '{id_char}' for arrow tile at ({r},{c}). Expected 'n', 's', 'e', or 'w'.")
+            # Parse pair_id for paired tiles (doors/levers, ogres/axes, plates/shooters)
             if id_char != ' ' and t_char != 'B': # Exclude boulder direction char
                 try:
                     pid = int(id_char)
@@ -200,8 +210,8 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
                     elif t_char == 'A': map_data.axes[pid] = (r, c)
                     elif t_char == 'P': map_data.plates[pid] = (r, c)
                     elif t_char == 'H': map_data.shooters[pid] = (r, c)
-                except: pass
-
+                except ValueError: pass # Ignore if id_char is not an integer
+            # This condition is for parsing firing_side for shooter tiles
             if t_char == 'H' and f_char in {'1','2','3','4'}:
                 side_map = {'1':'down', '2':'left', '3':'up', '4':'right'}
                 tile.firing_side = side_map[f_char]
@@ -227,25 +237,26 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
         message = "Level must have exactly one key ('K'). Found 0."
         if verbose: print(f"Level Loading Error: {message}")
         raise ValueError(message)
+
     if not gate_pos:
         message = "Level must have exactly one gate ('G'). Found 0."
         if verbose: print(f"Level Loading Error: {message}")
         raise ValueError(message)
 
+    # Assign collected positions to map_data attributes using setter methods
     map_data.set_start_tile(*start_pos)
-    if gate_pos: map_data.set_gate_tile(*gate_pos)
-    if key_pos: map_data.set_key_tile(*key_pos)
+    map_data.set_gate_tile(*gate_pos)
+    map_data.set_key_tile(*key_pos)
 
+    # Determine the side for the finish tile
     f_r, f_c = finish_pos
     side = 'up' if f_r == 0 else 'down' if f_r == rows-1 else 'left' if f_c == 0 else 'right'
     map_data.set_next_map_tile(f_r, f_c, side)
 
-    for r, c, char in priority_cells:
-        map_data.get_tile(r, c).set_arrow_tile('right' if char == 'R' else 'left')
-
     return map_data
 
 def load_default_level() -> MapData:
+    """Creates a simple default 1x2 map for testing or fallback."""
     map_data = MapData(1, 2)
     map_data.set_start_tile(0, 0)
     map_data.set_next_map_tile(0, 1, 'right')

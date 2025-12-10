@@ -7,6 +7,12 @@ class GameState:
     WON = 2
     LOST = 3
 
+class Arrow:
+    def __init__(self, r, c, direction):
+        self.pos = (r, c)
+        self.direction = direction
+        self.is_destroyed = False
+
 class GameEngine:
     def __init__(self, map_data: MapData, verbose: bool = False):
         # Store the original map data to allow for proper resets.
@@ -34,6 +40,9 @@ class GameEngine:
         # Boulders: list of tuples: ( (r, c), 'direction' | None )
         self.boulders = []
         
+        # Arrows: list of Arrow objects
+        self.arrows: list[Arrow] = []
+
         # Placed items tracker (must be initialized before _reset_transient_mechanics)
         self.placed_items = {}
 
@@ -246,6 +255,7 @@ class GameEngine:
         self.held_axe = None
         self.active_loot.clear()
         self.uncollected_axes.clear()
+        self.arrows.clear()
 
     def reset_level(self):
         """
@@ -271,6 +281,7 @@ class GameEngine:
         self.held_axe = None
         self.active_loot.clear()
         self.uncollected_axes.clear()
+        self.arrows.clear()
         
         # For a hard reset, clear all placements and restore resource counts.
         self.placed_items.clear()
@@ -306,6 +317,20 @@ class GameEngine:
         for pos in self.map_data.ogres.values():
             self.map_data.get_tile(*pos).is_alive = True
 
+    def _fire_arrow(self, shooter_pos: tuple[int, int]):
+        """Creates and fires an arrow from a shooter tile."""
+        shooter_tile = self.map_data.get_tile(*shooter_pos)
+        if not shooter_tile or shooter_tile.tile_type != 'shooter' or not shooter_tile.firing_side:
+            return
+
+        # AS3: Arrow direction is the SAME as the shooter's firing side (icon_dir)
+        direction = shooter_tile.firing_side
+
+        # Arrow starts on the shooter tile itself
+        r, c = shooter_pos
+        self.arrows.append(Arrow(r, c, direction))
+        if self.verbose:
+            print(f"  [Arrow]: Fired from ({r},{c}) in direction '{direction}'.")
 
     def is_tile_walkable_for_vision(self, r, c) -> bool:
         """
@@ -386,13 +411,15 @@ class GameEngine:
         # Walls
         if tile.tile_type == 'unwalkable': return False
         
-        # Closed One-Way Gates (If it was previously closed by something)
-        if tile.blocked: return False 
+        # Handle Lever Doors: For boulders, walkability is solely based on 'is_open'.
+        # Their 'blocked' property is not considered here, as 'is_open' is the definitive state.
+        if tile.tile_type == 'lever_door':
+            return tile.is_open
         
-        # Closed Lever Doors
-        if tile.tile_type == 'lever_door' and not tile.is_open: return False
+        # For other tile types, check the general 'blocked' property (e.g., closed one-way gates).
+        if tile.blocked: return False
         
-        # Locked Gate (Questy needs key, Boulder does NOT have inventory)
+        # Locked Gate (Boulders cannot open gates, so always blocked if it's a gate tile)
         # Assuming Boulders can't pass locked main gates unless opened?
         # AS3 Logic: Only checks blocked floors. 
         # But gate tile is 'gate'. If locked, it acts as a wall for entities usually.
@@ -409,6 +436,20 @@ class GameEngine:
         if tile.tile_type == 'lever_door' and not tile.is_open: return False
         if tile.tile_type == 'gate' and 'key' not in self.inventory: return False
         # Pits are considered "walkable" so Questy can enter them. The interaction check handles the death.
+        return True
+
+    def is_tile_walkable_for_arrow(self, r, c) -> bool:
+        """Walkability check specifically for arrows."""
+        tile = self.map_data.get_tile(r, c)
+        if not tile: return False # Off map
+
+        # Walls, closed doors, and shut gates block arrows
+        if tile.tile_type == 'unwalkable': return False
+        if tile.tile_type == 'lever_door' and not tile.is_open: return False
+        if tile.tile_type == 'gate' and 'key' not in self.inventory: return False
+        if tile.blocked: return False # Closed one-way gate
+
+        # Arrows can pass through other things like pits, ogres, Questy, etc.
         return True
 
     def _move_boulders(self):
@@ -452,46 +493,43 @@ class GameEngine:
             r, c = pos
             current_tile = self.map_data.get_tile(r, c)
             
-            # Determine the Desired Move Direction
             move_dir = None
             
-            # 1. Check Arrow (AS3: "prioritizes directional arrows")
-            # If current tile has an arrow and it points to a valid exit
-            if current_tile.arrow_tile:
-                arrow_dir = current_tile.arrow_tile
-                dr, dc = deltas[arrow_dir]
-                target = (r + dr, c + dc)
-                if self.is_tile_walkable_for_boulder(*target):
-                    move_dir = arrow_dir
-            
-            # 2. If no arrow move, try Forward
-            if not move_dir:
-                dr, dc = deltas[direction]
-                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
-                    move_dir = direction
-            
-            # 3. If blocked, try Right
-            if not move_dir:
+            # --- Movement Logic based on AnimatedTileData.as ---
+            # 1. Try to move forward first.
+            dr, dc = deltas[direction]
+            if self.is_tile_walkable_for_boulder(r + dr, c + dc):
+                move_dir = direction
+            else:
+                # Blocked forward, must decide to turn.
                 right_dir = get_relative(direction, 'right')
-                dr, dc = deltas[right_dir]
-                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
-                    move_dir = right_dir
-            
-            # 4. If blocked, try Left
-            if not move_dir:
                 left_dir = get_relative(direction, 'left')
-                dr, dc = deltas[left_dir]
-                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
-                    move_dir = left_dir
-            
-            # 5. If blocked, try Back
-            if not move_dir:
                 back_dir = get_relative(direction, 'back')
-                dr, dc = deltas[back_dir]
-                if self.is_tile_walkable_for_boulder(r + dr, c + dc):
+
+                can_go_right = self.is_tile_walkable_for_boulder(r + deltas[right_dir][0], c + deltas[right_dir][1])
+                can_go_left = self.is_tile_walkable_for_boulder(r + deltas[left_dir][0], c + deltas[left_dir][1])
+
+                # 2. Check for an intersection (T-junction or crossroads).
+                if can_go_right and can_go_left:
+                    # At an intersection, prioritize the arrow tile.
+                    if current_tile.arrow_tile:
+                        arrow_dir = current_tile.arrow_tile
+                        if self.is_tile_walkable_for_boulder(r + deltas[arrow_dir][0], c + deltas[arrow_dir][1]):
+                            move_dir = arrow_dir
+                    # If no arrow or arrow is blocked, default behavior (e.g., straight) would apply,
+                    # but boulder logic doesn't have a "straight" concept when blocked, so it will fall through.
+
+                # 3. If not an intersection, check for a single "natural" turn.
+                elif can_go_right:
+                    move_dir = right_dir
+                elif can_go_left:
+                    move_dir = left_dir
+                
+                # 4. If no other option, try to go back (dead end).
+                elif self.is_tile_walkable_for_boulder(r + deltas[back_dir][0], c + deltas[back_dir][1]):
                     move_dir = back_dir
-            
-            # 6. If ALL blocked (Trapped), stay put, keep facing same way (Wakeup loop simulates by checking next tick)
+
+            # 5. If still no move_dir, the boulder is trapped.
             if not move_dir:
                 new_boulder_states.append((pos, direction))
                 continue
@@ -542,6 +580,7 @@ class GameEngine:
         # 1. Kill Ogre
         if tile.tile_type == 'ogre' and tile.is_alive:
             tile.is_alive = False
+            self.uncollected_axes.discard(tile.pair_id) # Ogre is dead, axe is no longer needed
             if self.verbose: print(f"  [Boulder]: Crushed ogre at {pos}.")
             
         # 2. Trigger Plate
@@ -549,8 +588,9 @@ class GameEngine:
             # Simplified: Need mechanism to fire arrow.
             # Engine currently doesn't simulate arrow projectiles dynamically?
             # Assuming 'plate' logic needs to be robust. 
-            # For now, just log it. Engine needs 'Arrow' entity support for full implementation.
-            pass 
+            if tile.pair_id in self.map_data.shooters:
+                shooter_pos = self.map_data.shooters[tile.pair_id]
+                self._fire_arrow(shooter_pos)
 
         # 3. Trigger Lever
         if tile.tile_type == 'lever' and tile.pair_id is not None:
@@ -579,6 +619,69 @@ class GameEngine:
             return True
         return False
 
+    def _move_arrows(self):
+        """Moves all active arrows and handles their collisions."""
+        if not self.arrows:
+            return
+
+        deltas = {'up': (-1, 0), 'down': (1, 0), 'left': (0, -1), 'right': (0, 1)}
+        
+        for arrow in self.arrows:
+            if arrow.is_destroyed:
+                continue
+
+            # Arrow moves twice per tick
+            for _ in range(2):
+                if arrow.is_destroyed: break
+
+                dr, dc = deltas[arrow.direction]
+                next_r, next_c = arrow.pos[0] + dr, arrow.pos[1] + dc
+
+                # 1. Check if next tile is walkable for an arrow
+                if not self.is_tile_walkable_for_arrow(next_r, next_c):
+                    arrow.is_destroyed = True
+                    if self.verbose: print(f"  [Arrow]: Destroyed by wall/door at ({next_r},{next_c}).")
+                    break
+
+                # 2. Move arrow
+                arrow.pos = (next_r, next_c)
+
+                # 3. Check for collisions on the new tile
+                # Questy collision
+                if arrow.pos == self.questy_pos:
+                    self.state = GameState.LOST
+                    self.status_message = "Shot by an arrow!"
+                    arrow.is_destroyed = True
+                    if self.verbose: print(f"  [Arrow]: Hit Questy at {arrow.pos}!")
+                    break
+
+                # Ogre collision
+                target_tile = self.map_data.get_tile(*arrow.pos)
+                if target_tile and target_tile.tile_type == 'ogre' and target_tile.is_alive:
+                    target_tile.is_alive = False
+                    self.uncollected_axes.discard(target_tile.pair_id)
+                    arrow.is_destroyed = True
+                    if self.verbose: print(f"  [Arrow]: Killed ogre at {arrow.pos}.")
+                    break
+
+                # Boulder collision
+                boulder_positions = {pos for pos, _ in self.boulders}
+                if arrow.pos in boulder_positions:
+                    arrow.is_destroyed = True
+                    # Destroy the boulder it hit
+                    self.boulders = [b for b in self.boulders if b[0] != arrow.pos]
+                    if self.verbose: print(f"  [Arrow]: Collided with and destroyed a boulder at {arrow.pos}.")
+                    break
+
+        # Cleanup destroyed arrows
+        self.arrows = [a for a in self.arrows if not a.is_destroyed]
+
+        # Final check if Questy was hit during the arrow movement phase
+        if self.state == GameState.LOST and "arrow" in self.status_message:
+            return True # Indicates a game-ending event occurred
+        
+        return False
+
 
     def tick(self):
         """
@@ -588,13 +691,25 @@ class GameEngine:
             return
 
         # --- 0. Move Boulders & Check for Immediate Collision ---
-        if self.verbose: print("--- Boulder Phase ---")
         self._move_boulders()
         if self._check_boulder_collisions():
             return # Questy was crushed, stop the tick
 
+        # --- 0.5. Move Arrows & Check for Immediate Collision ---
+        questy_was_shot = self._move_arrows()
+        if questy_was_shot:
+            return # Questy was crushed, stop the tick
+
         r, c = self.questy_pos
         current_tile = self.map_data.get_tile(r, c)
+
+        # --- Pre-Move Interaction Check (AS3 "UpdateLocation" logic) ---
+        # The original game checks for plate triggers on the tile Questy is *leaving*.
+        if current_tile.tile_type == 'plate' and current_tile.pair_id is not None:
+            if self.verbose: print(f"  [Interaction]: Questy is on plate {current_tile.pair_id} at ({r},{c}) before moving.")
+            if current_tile.pair_id in self.map_data.shooters:
+                shooter_pos = self.map_data.shooters[current_tile.pair_id]
+                self._fire_arrow(shooter_pos)
 
         # --- 1. Loot Distraction Check (Priority Over Normal AI) ---
         distraction_dir = self._check_loot_distraction(r, c)
@@ -749,3 +864,17 @@ class GameEngine:
         if tile.tile_type == 'one_way_gate':
             if not tile.blocked:
                 tile.blocked = True
+                if self.verbose: print(f"  [Questy]: Closed one-way gate at {self.questy_pos}.")
+
+    def _check_boulder_collisions(self):
+        """Checks if Questy has been hit by a boulder after movement."""
+        # This needs to handle the case where self.questy_pos is None during reset
+        if self.questy_pos is None: return False
+        boulder_positions = {pos for pos, _ in self.boulders}
+        if self.questy_pos in boulder_positions:
+            self.state = GameState.LOST
+            self.status_message = "Crushed by a boulder!"
+            if self.verbose:
+                print(f"Game engine: Questy was crushed by a boulder at {self.questy_pos}!")
+            return True
+        return False
