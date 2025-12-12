@@ -1,17 +1,23 @@
 import random
 import copy
+import threading
 import math
 
 class GeneticSolver:
-    def __init__(self, engine_class, level_data, progress_callback=None):
+    def __init__(self, engine_class, level_data, progress_callback=None, verbose=False):
         """
         Args:
             engine_class: The GameEngine class (passed as type, not instance) to spawn headless runners.
             level_data: The MapData object loaded from level.py.
             progress_callback: An optional function to call with progress updates.
+            verbose: If True, the headless engines will print debug info.
         """
         self.engine_class = engine_class
         self.level_data = level_data
+        self.verbose = verbose
+
+        # Threading control
+        self._stop_event = threading.Event()
         
         # Solver Configuration
         self.POPULATION_SIZE = 50
@@ -36,11 +42,16 @@ class GeneticSolver:
 
         self.progress_callback = progress_callback
 
+    def stop(self):
+        """Signals the solver to stop gracefully."""
+        self._stop_event.set()
+
     def solve(self):
         """Main loop to find the solution."""
         print(f"--- Starting Genetic Solver ---")
         print(f"Inventory: {self.inventory}")
         
+        self._stop_event.clear()
         population = self._init_population()
         best_genome_overall = None
         best_fitness_overall = -float('inf')
@@ -57,14 +68,17 @@ class GeneticSolver:
             
             current_best_fitness, current_best_genome = results[0]
             
+            is_new_best = False
             # Update global best
             if current_best_fitness > best_fitness_overall:
                 best_fitness_overall = current_best_fitness
                 best_genome_overall = current_best_genome
+                is_new_best = True
 
             # Logging & Progress Reporting
             if self.progress_callback:
-                self.progress_callback(generation, current_best_fitness)
+                # Pass the overall best genome and a flag if it's a new one
+                self.progress_callback(generation, best_fitness_overall, best_genome_overall, is_new_best)
             if generation % 10 == 0 or generation == self.GENERATIONS - 1:
                 print(f"Gen {generation}: Best Fitness {current_best_fitness:.0f}")
 
@@ -72,6 +86,11 @@ class GeneticSolver:
             if current_best_fitness >= 100000:
                 print(f"✅ SOLUTION FOUND in Gen {generation}!")
                 return current_best_genome
+
+            # Check for stop signal
+            if self._stop_event.is_set():
+                print(f"🛑 Solver stopped by user at Gen {generation}.")
+                return best_genome_overall
             
             # 2. Selection (Elitism)
             next_gen = [g for f, g in results[:self.ELITISM_COUNT]]
@@ -88,7 +107,10 @@ class GeneticSolver:
                 
             population = next_gen
             
-        print("❌ Max generations reached.")
+        if self._stop_event.is_set():
+            print(f"🛑 Solver stopped by user at Gen {self.GENERATIONS}.")
+        else:
+            print("❌ Max generations reached.")
         return best_genome_overall
 
     def get_best_placement(self):
@@ -100,7 +122,7 @@ class GeneticSolver:
         # Create a fresh engine instance for this run
         # The solver should not depend on a running GUI instance.
         # It creates its own headless engine.
-        engine = self.engine_class(self.level_data, verbose=False)
+        engine = self.engine_class(self.level_data, verbose=self.verbose)
         
         # Convert the genome to the format expected by simulate_run
         placement_plan = []

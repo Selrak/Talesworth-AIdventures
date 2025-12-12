@@ -81,6 +81,10 @@ class GameGUI:
         self.transparent_image_cache = {}
         # New: Track last mouse tile position for performance
         self.last_mouse_tile = (-1, -1)
+
+        # Solver state
+        self.solver_running = False
+        self.solver_instance = None
         
         self._load_assets()
         self._setup_ui()
@@ -231,7 +235,9 @@ class GameGUI:
             paste_y = (target_size[1] - key_img.height) // 2
             padded_key.paste(key_img, (paste_x, paste_y))
 
-            self.images['key_item'] = ImageTk.PhotoImage(padded_key)
+            photo_image = ImageTk.PhotoImage(padded_key)
+            self.images['key_on_map'] = photo_image
+            self.images['key_item'] = photo_image
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/408_key01.png not found. Key will be text.")
 
@@ -285,7 +291,8 @@ class GameGUI:
         self.left_frame.pack(side=tk.LEFT, fill=tk.Y)
         self.left_frame.pack_propagate(False) # This is the fix!
 
-        tk.Button(self.left_frame, text="CLEAR TOOLS", command=self.clear_tools).pack(pady=5, padx=10, fill=tk.X)
+        self.clear_tools_btn = tk.Button(self.left_frame, text="CLEAR TOOLS", command=self.clear_tools)
+        self.clear_tools_btn.pack(pady=5, padx=10, fill=tk.X)
 
         self.loot_btn = tk.Button(self.left_frame, text=f"$ x {self.engine.available_loot}", 
                                   bg="#D2B48C", relief=tk.RIDGE, 
@@ -304,7 +311,11 @@ class GameGUI:
         self.reset_btn.pack(pady=5, padx=10, fill=tk.X)
 
         # Genetic Solver Button
-        self.solver_btn = tk.Button(self.left_frame, text="Genetic Solver", command=self.run_genetic_solver)
+        # The command will toggle between starting and stopping the solver.
+        self.solver_btn = tk.Button(
+            self.left_frame, text="Genetic Solver", 
+            command=self.toggle_genetic_solver
+        )
         self.solver_btn.pack(pady=5, padx=10, fill=tk.X)
 
         # Inventory Display
@@ -337,7 +348,7 @@ class GameGUI:
         self.root.bind("<F5>", self.reload_level)
         # Add F6 binding to show original levels menu
         self.root.bind("<F6>", self.show_original_levels_menu)
-        self.root.bind("<F7>", self.run_genetic_solver)
+        self.root.bind("<F7>", self.toggle_genetic_solver)
 
     def _load_window_geometry(self):
         """Loads window geometry from the config file and applies it."""
@@ -558,9 +569,23 @@ class GameGUI:
         # Disable/enable placement buttons based on available count.
         self.loot_btn.config(state=tk.NORMAL if self.engine.available_loot > 0 else tk.DISABLED)
         self.gate_btn.config(state=tk.NORMAL if self.engine.available_gates > 0 else tk.DISABLED)
+        
+        # The GO button is disabled during simulation or solving.
+        self.go_btn.config(state=tk.DISABLED if self.engine.state == GameState.RUNNING or self.solver_running else tk.NORMAL)
 
-        self.go_btn.config(state=tk.DISABLED if self.engine.state == GameState.RUNNING else tk.NORMAL)
-        self.solver_btn.config(state=tk.DISABLED if self.engine.state == GameState.RUNNING else tk.NORMAL)
+        # The RESET and CLEAR buttons are for interrupting the simulation or editing.
+        # They should be DISABLED only when the solver is running.
+        is_solver_active = self.solver_running
+        self.reset_btn.config(state=tk.DISABLED if is_solver_active else tk.NORMAL)
+        self.clear_tools_btn.config(state=tk.DISABLED if is_solver_active or self.engine.state == GameState.RUNNING else tk.NORMAL)
+
+        # Solver button state depends on both simulation and solver running state.
+        if self.solver_running:
+            self.solver_btn.config(text="STOP Solver", bg="#FF6B6B", state=tk.NORMAL)
+        else:
+            self.solver_btn.config(text="Genetic Solver", bg="#D2B48C", relief=tk.RIDGE)
+            # Disable solver button if simulation is running
+            self.solver_btn.config(state=tk.DISABLED if self.engine.state == GameState.RUNNING else tk.NORMAL)
         
         # --- New: Redraw Inventory with Images ---
         # Clear previous inventory items
@@ -636,45 +661,86 @@ class GameGUI:
                 # As requested, reset the game automatically after 1 second
                 self.root.after(1000, self.reset_game)
 
-    def run_genetic_solver(self, event=None):
-        """Initializes and runs the genetic solver in a separate thread."""
-        if self.engine.state == GameState.RUNNING:
+    def toggle_genetic_solver(self, event=None):
+        """Starts or stops the genetic solver."""
+        if self.solver_running:
+            self.stop_genetic_solver()
+        else:
+            self.start_genetic_solver()
+
+    def stop_genetic_solver(self):
+        """Signals the running solver thread to stop."""
+        if self.solver_instance:
+            self.solver_instance.stop()
+            # The solver thread will see the signal and exit, which will be handled
+            # by the `check_queue` polling loop. No need to destroy the overlay here.
+            # The button text will be reset in `check_queue` when the thread finishes.
+
+    def start_genetic_solver(self):
+        """Initializes and runs the genetic solver in a new thread."""
+        if self.engine.state == GameState.RUNNING or self.solver_running:
             return
 
         # --- Create Overlay ---
-        overlay = tk.Frame(self.canvas, bg='black')
-        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        # Create a semi-transparent Toplevel window as an overlay
+        self.solver_overlay = tk.Toplevel(self.root)
+        self.solver_overlay.overrideredirect(True)
+        self.solver_overlay.attributes('-alpha', 0.7)
+        self.solver_overlay.config(bg='black')
+        self.solver_overlay.transient(self.root)
+
+        def update_overlay_position(event=None):
+            if self.solver_overlay.winfo_exists():
+                self.root.update_idletasks()
+                canvas_x, canvas_y = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
+                canvas_w, canvas_h = self.canvas.winfo_width(), self.canvas.winfo_height()
+                overlay_w, overlay_h = 400, 150
+                overlay_x = canvas_x + (canvas_w // 2) - (overlay_w // 2)
+                overlay_y = canvas_y + (canvas_h // 2) - (overlay_h // 2)
+                self.solver_overlay.geometry(f"{overlay_w}x{overlay_h}+{overlay_x}+{overlay_y}")
+
+        update_overlay_position()
+        self.root.bind('<Configure>', update_overlay_position)
 
         # Use a Label for multiline text
         info_label = tk.Label(
-            overlay,
+            self.solver_overlay,
             text="Solving...\nPreparing...",
             font=("Arial", 24, "bold"),
             bg="black",
             fg="white",
             justify=tk.CENTER
         )
-        info_label.place(relx=0.5, rely=0.5, anchor=tk.CENTER)
+        info_label.pack(expand=True, fill=tk.BOTH)
+
+        # Force the overlay to be drawn and brought to the front immediately
+        self.solver_overlay.lift()
+        self.root.update()
 
         # --- Setup Threading ---
         # Use a queue to get progress and results back from the thread
         result_queue = Queue()
 
-        def progress_callback(generation, fitness):
+        def progress_callback(generation, fitness, best_genome, is_new_best):
             """Function to be called from the solver thread to update progress."""
-            result_queue.put({'type': 'progress', 'gen': generation, 'fitness': fitness})
+            result_queue.put({
+                'type': 'progress', 
+                'gen': generation, 
+                'fitness': fitness, 
+                'genome': best_genome if is_new_best else None # Only send genome if it's a new best
+            })
 
         def solver_thread_func():
             """The function that the solver thread will execute."""
             try:
                 # We need to pass the original, unmodified level data to the solver
-                solver = GeneticSolver(
+                self.solver_instance = GeneticSolver(
                     engine_class=GameEngine,
                     level_data=self.engine._original_map_data,
                     progress_callback=progress_callback
                 )
-                solution = solver.solve()
-                result_queue.put({'type': 'done', 'solution': solution})
+                solution = self.solver_instance.solve()
+                result_queue.put({'type': 'done', 'solution': solution, 'stopped': self.solver_instance._stop_event.is_set()})
             except Exception as e:
                 result_queue.put({'type': 'error', 'message': str(e)})
 
@@ -690,30 +756,53 @@ class GameGUI:
                 if message['type'] == 'progress':
                     # Update the overlay text
                     info_label.config(text=f"Solving...\nGeneration: {message['gen']}\nBest Fitness: {message['fitness']:.0f}")
+                    # If the message contains a genome, it's a new best. Apply it.
+                    new_best_genome = message.get('genome')
+                    if new_best_genome:
+                        self.apply_solver_solution(new_best_genome)
                     self.root.after(100, check_queue) # Continue polling
                 elif message['type'] == 'done':
                     # Solver finished, apply the solution
+                    self.solver_running = False
+                    self.solver_instance = None
+                    self.root.unbind('<Configure>')
+
                     solution = message.get('solution')
                     if solution:
                         self.apply_solver_solution(solution)
-                        info_label.config(text="Solution Found and Applied!")
+                        if message.get('stopped'):
+                            info_label.config(text="Solver Stopped.\nBest solution applied.")
+                        else:
+                            info_label.config(text="Solver Finished!\nSolution Applied.")
                     else:
                         info_label.config(text="Solver finished.\nNo solution found.")
-                    # Destroy overlay after a short delay
-                    self.root.after(1500, overlay.destroy)
+                    
+                    self.root.after(1500, self.solver_overlay.destroy)
+                    self._refresh_gui_state() # Re-enable buttons
                 elif message['type'] == 'error':
+                    self.solver_running = False
+                    self.solver_instance = None
                     info_label.config(text=f"Error during solving:\n{message['message']}")
-                    self.root.after(3000, overlay.destroy)
+                    self.root.after(3000, self.solver_overlay.destroy)
+                    self._refresh_gui_state()
 
             except Exception: # Queue is empty
                 self.root.after(100, check_queue) # Continue polling
+
+        # Disable buttons while solver is running
+        self.go_btn.config(state=tk.DISABLED)
+        self._refresh_gui_state() # Use the centralized function to set button states
+        self.solver_btn.config(text="STOP Solver", bg="#FF6B6B") # Change button
+
+        self.solver_running = True
 
         # Start the polling
         check_queue()
 
     def apply_solver_solution(self, solution_genome):
         """Clears existing placements and applies the one from the solver."""
-        self.engine.clear_placements()
+        # Clear existing placements silently
+        self.engine.clear_placements(silent=True)
 
         for placement in solution_genome:
             r, c, item_type = placement['r'], placement['c'], placement['type']
@@ -724,6 +813,13 @@ class GameGUI:
 
         self._refresh_gui_state()
         self.draw_map()
+        
+        # Button state is now managed in _refresh_gui_state and the solver loop
+        # Re-enable buttons after solver is done
+        # self.go_btn.config(state=tk.NORMAL)
+        # self.reset_btn.config(state=tk.NORMAL)
+        # self.solver_btn.config(state=tk.NORMAL)
+        # self.clear_tools_btn.config(state=tk.NORMAL)
 
     def reload_level(self, event=None):
         """Reloads the current level from its file and resets the engine."""
@@ -944,8 +1040,8 @@ class GameGUI:
 
                 # --- Headless Rendering Logic ---
                 if (r, c) == map_data.key_tile and 'key' not in self.engine.inventory:
-                    if 'key_item' in self.images:
-                        self.canvas.create_image(cx, cy, image=self.images['key_item'])
+                    if 'key_on_map' in self.images:
+                        self.canvas.create_image(cx, cy, image=self.images['key_on_map'])
                     else: # Fallback to text
                         self.canvas.create_text(cx, cy, text="🔑", font=("Helvetica", TILE_SIZE//2)) # Draw key emoji
 

@@ -212,8 +212,7 @@ class GameEngine:
             tile.tile_type = 'walkable'
             self.available_gates += 1
         return True
-
-    def clear_placements(self):
+    def clear_placements(self, silent: bool = False):
         """Removes user-placed items."""
         for (r, c), item_type in self.placed_items.items():
             tile = self.map_data.get_tile(r, c)
@@ -222,9 +221,8 @@ class GameEngine:
                 tile.tile_type = 'walkable' # Revert to walkable
                 self.available_gates += 1
         self.placed_items.clear()
-        if self.verbose:
+        if self.verbose and not silent:
             print("Game engine : Cleared all user-placed items.")
-
     # --- Simulation Logic ---
 
     def start_simulation(self):
