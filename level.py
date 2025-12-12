@@ -62,6 +62,9 @@ class MapData:
         self.plates: dict[int, tuple[int, int]] = {}      
         self.shooters: dict[int, tuple[int, int]] = {}    
 
+        # Gem locations
+        self.gems: set[tuple[int, int]] = set()
+
     def get_tile(self, row: int, col: int) -> GridTileData | None:
         if 0 <= row < self.rows and 0 <= col < self.cols:
             return self.grid_data[row][col]
@@ -114,7 +117,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     initial_gates = int(match.group(2))
     raw_lines = [line for line in all_lines[first_map_line_index:] if line.strip()]
     # TYPE_CHARS_FOR_SLOTTING defines the characters that mark the beginning of a new tile slot. It must include 'Z' for the new arrow tile syntax.
-    TYPE_CHARS_FOR_SLOTTING = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'P', 'H', 'T', 'A', 'D', 'E', '*', 'B', '→', 'Z'}
+    TYPE_CHARS_FOR_SLOTTING = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'P', 'H', 'T', 'A', 'D', 'E', '*', 'B', '→', 'Z', 'Y'}
     parsed_slots = []
     for line in raw_lines:
         slots = []
@@ -161,6 +164,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             elif t_char == 'P': tile_type = 'plate'
             elif t_char == 'H': tile_type = 'shooter' # Shooter tile
             elif t_char == '*': tile_type = 'pit'
+            elif t_char == 'Y': tile_type = 'gem'
             elif t_char == '→':
                 tile_type = 'one_way_gate'
                 tile.blocked = True # OWGs loaded from map files start closed
@@ -172,6 +176,9 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
                     tile.set_arrow_tile(direction)
 
             tile.tile_type = tile_type
+
+            if tile.tile_type == 'gem':
+                map_data.gems.add((r, c))
             
             if t_char == 'S':
                 if start_pos: raise ValueError(f"Multiple start tiles ('S') found. Only one is allowed. Found at {start_pos} and ({r},{c}).")
@@ -412,7 +419,8 @@ def load_as3_level(level_string: str) -> MapData:
                 tile.firing_side = side_map.get(icon_dir, 'left')
                 map_data.shooters[parent_id] = (c_y, c_x)
             elif 130 <= icon_id <= 139: # Gems
-                pass 
+                tile.tile_type = 'gem'
+                map_data.gems.add((c_y, c_x))
             elif icon_id == 147: # Treasure Chest
                 pass 
             elif icon_id == 242: # Boulder (Icon representation - ignore, usually animated)

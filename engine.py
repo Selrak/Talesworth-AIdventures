@@ -55,6 +55,7 @@ class GameEngine:
         # --- Headless State Tracking ---
         self.active_loot = set() # Positions of loot currently on the map
         self.uncollected_axes = set() # pair_ids of axes on the map
+        self.gem_collected = False # Whether the gem has been picked up
 
     def _initialize_boulders(self):
         """Sets up the initial state and direction of boulders."""
@@ -99,9 +100,9 @@ class GameEngine:
         # Cannot place on Plates ('plate'), Start ('S'), NextMap ('F'), Gates ('G'), 
         # Lever Doors ('D'), Levers ('E'), Shooters ('H'), etc.
         # Basically, usually only allowed on '.' or 'O' (Basic Walkable)
-        restricted_types = {
+        restricted_types = { # Added 'gem' to restricted types
             'start', 'finish', 'plate', 'gate', 'lever_door', 'lever', 'one_way_gate',
-            'shooter', 'pit', 'ogre', 'axe'
+            'shooter', 'pit', 'ogre', 'axe', 'gem'
         }
         
         # Note: If start_tile coordinates match, reject (Start tile logic)
@@ -239,6 +240,7 @@ class GameEngine:
             self.questy_pos = self.map_data.start_tile
             self.active_loot = {pos for pos, type in self.placed_items.items() if type == 'loot'}
             self.uncollected_axes = set(self.map_data.axes.keys())
+            self.gem_collected = False # Reset gem status on simulation start
 
     def stop_simulation(self):
         """
@@ -256,6 +258,7 @@ class GameEngine:
         self.active_loot.clear()
         self.uncollected_axes.clear()
         self.arrows.clear()
+        self.gem_collected = False
 
     def reset_level(self):
         """
@@ -282,6 +285,7 @@ class GameEngine:
         self.active_loot.clear()
         self.uncollected_axes.clear()
         self.arrows.clear()
+        self.gem_collected = False
         
         # For a hard reset, clear all placements and restore resource counts.
         self.placed_items.clear()
@@ -435,6 +439,8 @@ class GameEngine:
         if tile.blocked: return False # Closed one-way gate
         if tile.tile_type == 'lever_door' and not tile.is_open: return False
         if tile.tile_type == 'gate' and 'key' not in self.inventory: return False
+        # New: Ogres block the path if they are alive
+        if tile.tile_type == 'ogre' and tile.is_alive: return False
         # Pits are considered "walkable" so Questy can enter them. The interaction check handles the death.
         return True
 
@@ -785,6 +791,14 @@ class GameEngine:
         if self.questy_pos == self.map_data.next_map_tile:
             if self.verbose:
                 print("Questy reached the end of the level!")
+                # Check if a gem exists in the level at all.
+                if self.map_data.gems:
+                    if self.gem_collected:
+                        print("Questy reached the end of the level and collected the gem!")
+                    else:
+                        print("Questy reached the end of the level but missed the gem!")
+                else: # No gem in this level
+                    print("Questy reached the end of the level!")
             self.status_message = "Level Complete!"
             self.state = GameState.WON
             return
@@ -852,6 +866,11 @@ class GameEngine:
             if self.verbose:
                 print(f"Game engine : Questy picked up loot at ({r}, {c}).")
         
+        if tile.tile_type == 'gem' and not self.gem_collected:
+            self.gem_collected = True
+            if self.verbose:
+                print(f"Game engine : Questy picked up the gem at ({r}, {c})!")
+
         if tile.tile_type == 'lever' and tile.pair_id is not None:
             if tile.pair_id in self.map_data.lever_doors:
                 was_open = self.map_data.get_tile(*self.map_data.lever_doors[tile.pair_id]).is_open
@@ -878,3 +897,64 @@ class GameEngine:
                 print(f"Game engine: Questy was crushed by a boulder at {self.questy_pos}!")
             return True
         return False
+    
+    def simulate_run(self, placement_plan: list[dict], max_ticks: int = 2000):
+        """
+        Runs a full, headless simulation for AI training or analysis.
+        It resets the engine, applies a placement plan, runs the simulation,
+        and returns a detailed report.
+        
+        Args:
+            placement_plan: A list of dictionaries, where each dictionary
+                            represents an item to place.
+                            Example: [{'type': 'loot', 'r': 5, 'c': 3}, ...]
+            max_ticks: The maximum number of steps before the simulation is
+                       terminated to prevent infinite loops.
+            
+        Returns:
+            A dictionary containing a detailed report of the simulation run.
+        """
+        # 1. Reset the engine to a clean, original state
+        self.reset_level()
+
+        # 2. Apply the AI's placement plan
+        for item in placement_plan:
+            item_type = item.get('type', '').lower()
+            r, c = item.get('r'), item.get('c')
+            if item_type == 'loot':
+                self.request_loot_placement(r, c)
+            elif item_type == 'one_way_gate':
+                self.place_gate(r, c)
+
+        # 3. Start the simulation and run the loop
+        self.start_simulation()
+        
+        ticks = 0
+        path_history = [self.questy_pos]
+        unique_tiles = {self.questy_pos}
+
+        while self.state == GameState.RUNNING and ticks < max_ticks:
+            self.tick()
+            ticks += 1
+            if self.questy_pos:
+                path_history.append(self.questy_pos)
+                unique_tiles.add(self.questy_pos)
+        
+        if self.state == GameState.RUNNING and ticks >= max_ticks:
+            self.state = GameState.LOST
+            self.status_message = "Exceeded max ticks (infinite loop?)"
+
+        # 4. Generate Report
+        exit_pos = self.map_data.next_map_tile
+        final_pos = self.questy_pos if self.questy_pos else path_history[-1]
+        final_dist = abs(final_pos[0] - exit_pos[0]) + abs(final_pos[1] - exit_pos[1])
+
+        return {
+            'success': self.state == GameState.WON,
+            'steps': ticks,
+            'cause_of_death': self.status_message if self.state == GameState.LOST else None,
+            'gem_collected': self.gem_collected,
+            'unique_tiles_visited': len(unique_tiles),
+            'final_distance_to_exit': final_dist,
+            'path_history': path_history
+        }
