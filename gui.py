@@ -1,6 +1,7 @@
 import tkinter as tk
 import sys
 import io
+import multiprocessing
 import re
 import json
 import os
@@ -403,6 +404,10 @@ class GameGUI:
                 self.mouse_icon_id = None
 
     def on_mouse_move(self, event, force_update=False):
+        # Prevent any mouse-over effects while the solver is running
+        if self.solver_running:
+            return
+
         col = event.x // TILE_SIZE
         row = event.y // TILE_SIZE
 
@@ -490,6 +495,10 @@ class GameGUI:
         grid_x = event.x // TILE_SIZE
         grid_y = event.y // TILE_SIZE
         
+        # Prevent any canvas interaction while the solver is running
+        if self.solver_running:
+            return
+
         success = False
 
         # Erase Action
@@ -566,9 +575,11 @@ class GameGUI:
         self.loot_btn.config(text=f"$ x {self.engine.available_loot}")
         self.gate_btn.config(text=f"↑ x {self.engine.available_gates}")
 
+        is_interactive = self.engine.state != GameState.RUNNING and not self.solver_running
+
         # Disable/enable placement buttons based on available count.
-        self.loot_btn.config(state=tk.NORMAL if self.engine.available_loot > 0 else tk.DISABLED)
-        self.gate_btn.config(state=tk.NORMAL if self.engine.available_gates > 0 else tk.DISABLED)
+        self.loot_btn.config(state=tk.NORMAL if self.engine.available_loot > 0 and is_interactive else tk.DISABLED)
+        self.gate_btn.config(state=tk.NORMAL if self.engine.available_gates > 0 and is_interactive else tk.DISABLED)
         
         # The GO button is disabled during simulation or solving.
         self.go_btn.config(state=tk.DISABLED if self.engine.state == GameState.RUNNING or self.solver_running else tk.NORMAL)
@@ -687,6 +698,9 @@ class GameGUI:
         self.solver_overlay.overrideredirect(True)
         self.solver_overlay.attributes('-alpha', 0.7)
         self.solver_overlay.config(bg='black')
+        # Hide the window initially to prevent it from flashing in the corner
+        self.solver_overlay.withdraw()
+
         self.solver_overlay.transient(self.root)
 
         def update_overlay_position(event=None):
@@ -699,8 +713,12 @@ class GameGUI:
                 overlay_y = canvas_y + (canvas_h // 2) - (overlay_h // 2)
                 self.solver_overlay.geometry(f"{overlay_w}x{overlay_h}+{overlay_x}+{overlay_y}")
 
+        # This ensures the main window's geometry is up-to-date before we calculate the overlay's position.
+        self.root.update_idletasks()
         update_overlay_position()
         self.root.bind('<Configure>', update_overlay_position)
+        # Now that it's positioned, make the overlay visible.
+        self.solver_overlay.deiconify()
 
         # Use a Label for multiline text
         info_label = tk.Label(
@@ -715,6 +733,9 @@ class GameGUI:
 
         # Force the overlay to be drawn and brought to the front immediately
         self.solver_overlay.lift()
+        # This is the key fix: Force tkinter to process all pending events,
+        # including drawing the newly created overlay, BEFORE starting the
+        # CPU-intensive solver thread. This makes the overlay appear instantly.
         self.root.update()
 
         # --- Setup Threading ---
@@ -1159,15 +1180,20 @@ class GameGUI:
         l2 = self.canvas.create_line(x0 + inset, y0 + TILE_SIZE - inset, x0 + TILE_SIZE - inset, y0 + inset, fill="red", width=4)
         self.erase_icon_id = (l1, l2)
 
-if __name__ == "__main__":
+def main():
+    """Main function to set up and run the GUI."""
     root = tk.Tk()
 
-    # Basic argument parsing
     verbose = "--verbose" in sys.argv
-    
-    # Find the map file argument, ignoring the --verbose flag
     args = [arg for arg in sys.argv[1:] if arg != "--verbose"]
     map_file = args[0] if args else None
 
     app = GameGUI(root, map_file=map_file, verbose=verbose)
     root.mainloop()
+
+if __name__ == "__main__":
+    # This is crucial for multiprocessing on Windows. It prevents child processes
+    # from re-importing and re-executing the main script's code, which would
+    # lead to an infinite loop of process creation.
+    multiprocessing.freeze_support()
+    main()

@@ -96,6 +96,11 @@ class GameEngine:
         if (row, col) in self.placed_items:
             return False
 
+        # New: Cannot place on a boulder's starting tile
+        boulder_start_positions = { (r, c) for r, c, _ in self.map_data.boulders }
+        if (row, col) in boulder_start_positions:
+            return False
+
         # 3. Specific Restrictions based on Tile Type
         # Cannot place on Plates ('plate'), Start ('S'), NextMap ('F'), Gates ('G'), 
         # Lever Doors ('D'), Levers ('E'), Shooters ('H'), etc.
@@ -319,6 +324,9 @@ class GameEngine:
         for pos in self.map_data.ogres.values():
             self.map_data.get_tile(*pos).is_alive = True
 
+        # Reset all axes to be uncollected
+        self.uncollected_axes = set(self.map_data.axes.keys())
+
     def _fire_arrow(self, shooter_pos: tuple[int, int]):
         """Creates and fires an arrow from a shooter tile."""
         shooter_tile = self.map_data.get_tile(*shooter_pos)
@@ -437,8 +445,6 @@ class GameEngine:
         if tile.blocked: return False # Closed one-way gate
         if tile.tile_type == 'lever_door' and not tile.is_open: return False
         if tile.tile_type == 'gate' and 'key' not in self.inventory: return False
-        # New: Ogres block the path if they are alive
-        if tile.tile_type == 'ogre' and tile.is_alive: return False
         # Pits are considered "walkable" so Questy can enter them. The interaction check handles the death.
         return True
 

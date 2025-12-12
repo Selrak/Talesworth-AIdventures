@@ -2,7 +2,16 @@ import random
 import copy
 import threading
 import math
+import multiprocessing
 
+# --- Helper function for multiprocessing ---
+# This function must be defined at the top level of the module so it can be "pickled"
+# and sent to other processes.
+def evaluate_genome_worker(args):
+    """A wrapper to call the simulation for a single genome."""
+    engine_class, level_data, genome, verbose = args
+    engine = engine_class(level_data, verbose=verbose)
+    return engine.simulate_run([{'type': 'loot' if g['type'] == 'LOOT' else 'one_way_gate', 'r': g['r'], 'c': g['c']} for g in genome])
 class GeneticSolver:
     def __init__(self, engine_class, level_data, progress_callback=None, verbose=False):
         """
@@ -40,6 +49,9 @@ class GeneticSolver:
         # Exit location for distance calculation
         self.exit_tile = self.level_data.next_map_tile # (row, col)
 
+        # Check if the level has a gem to determine the win condition
+        self.has_gem = bool(self.level_data.gems)
+
         self.progress_callback = progress_callback
 
     def stop(self):
@@ -56,56 +68,85 @@ class GeneticSolver:
         best_genome_overall = None
         best_fitness_overall = -float('inf')
 
-        for generation in range(self.GENERATIONS):
-            # 1. Evaluate Fitness
-            results = []
-            for genome in population:
-                fitness = self._evaluate(genome)
-                results.append((fitness, genome))
-            
-            # Sort by fitness (descending)
-            results.sort(key=lambda x: x[0], reverse=True)
-            
-            current_best_fitness, current_best_genome = results[0]
-            
-            is_new_best = False
-            # Update global best
-            if current_best_fitness > best_fitness_overall:
-                best_fitness_overall = current_best_fitness
-                best_genome_overall = current_best_genome
-                is_new_best = True
-
-            # Logging & Progress Reporting
-            if self.progress_callback:
-                # Pass the overall best genome and a flag if it's a new one
-                self.progress_callback(generation, best_fitness_overall, best_genome_overall, is_new_best)
-            if generation % 10 == 0 or generation == self.GENERATIONS - 1:
-                print(f"Gen {generation}: Best Fitness {current_best_fitness:.0f}")
-
-            # Check for Perfect Win (Arbitrary high number indicating success)
-            if current_best_fitness >= 100000:
-                print(f"✅ SOLUTION FOUND in Gen {generation}!")
-                return current_best_genome
-
-            # Check for stop signal
-            if self._stop_event.is_set():
-                print(f"🛑 Solver stopped by user at Gen {generation}.")
-                return best_genome_overall
-            
-            # 2. Selection (Elitism)
-            next_gen = [g for f, g in results[:self.ELITISM_COUNT]]
-            
-            # 3. Reproduction
-            while len(next_gen) < self.POPULATION_SIZE:
-                # Tournament Selection
-                parent_a = self._tournament_select(results)
-                parent_b = self._tournament_select(results)
+        # Ensure worker processes (daemons) don't try to create their own pools.
+        # This is a defensive check; the main fix is in gui.py's __main__ block.
+        if multiprocessing.current_process().daemon:
+            print("Error: A worker process tried to create a sub-pool. Aborting.")
+            return None
+        
+        # Create the pool once, outside the generation loop, for better performance.
+        with multiprocessing.Pool() as pool:
+            for generation in range(self.GENERATIONS):
+                # 1. Evaluate Fitness using the persistent pool
+                # Prepare arguments for each worker process
+                work_args = [(self.engine_class, self.level_data, genome, self.verbose) for genome in population]
                 
-                child = self._crossover(parent_a, parent_b)
-                child = self._mutate(child)
-                next_gen.append(child)
+                # Map the work to the pool and get the simulation reports
+                simulation_reports = pool.map(evaluate_genome_worker, work_args)
+
+                # Now, calculate fitness from the reports in the main solver thread
+                results = []
+                for i, report in enumerate(simulation_reports):
+                    genome = population[i]
+                    fitness = self._calculate_fitness_from_report(report)
+                    results.append((fitness, genome))
+    
+                # Sort by fitness (descending)
+                results.sort(key=lambda x: x[0], reverse=True)
                 
-            population = next_gen
+                current_best_fitness, current_best_genome = results[0]
+                
+                is_new_best = False
+                # Update global best
+                if current_best_fitness > best_fitness_overall:
+                    best_fitness_overall = current_best_fitness
+                    best_genome_overall = current_best_genome
+                    is_new_best = True
+    
+                # Logging & Progress Reporting
+                if self.progress_callback:
+                    # Pass the overall best genome and a flag if it's a new one
+                    self.progress_callback(generation, best_fitness_overall, best_genome_overall, is_new_best)
+                if generation % 10 == 0 or generation == self.GENERATIONS - 1:
+                    print(f"Gen {generation}: Best Fitness {current_best_fitness:.0f}")
+    
+                # --- Check for Win Condition ---
+                is_win = current_best_fitness >= 100000
+                is_gem_win = current_best_fitness >= 105000
+
+                if is_win:
+                    # If the level has a gem, we only accept a gem-win.
+                    if self.has_gem and not is_gem_win:
+                        # It's a win, but without the gem. Keep searching.
+                        # The progress callback will update the UI with "Solution Found (No Gem)..."
+                        pass
+                    else:
+                        # This is a valid end condition. It's either:
+                        # 1. A win on a level with no gem (self.has_gem is False).
+                        # 2. A win on a level with a gem, and we collected it (is_gem_win is True).
+                        print(f"✅ SOLUTION FOUND in Gen {generation}!")
+                        return current_best_genome
+    
+                # Check for stop signal
+                if self._stop_event.is_set():
+                    print(f"🛑 Solver stopped by user at Gen {generation}.")
+                    # Break out of the loop to allow the 'with' block to close the pool
+                    break
+                
+                # 2. Selection (Elitism)
+                next_gen = [g for f, g in results[:self.ELITISM_COUNT]]
+                
+                # 3. Reproduction
+                while len(next_gen) < self.POPULATION_SIZE:
+                    # Tournament Selection
+                    parent_a = self._tournament_select(results)
+                    parent_b = self._tournament_select(results)
+                    
+                    child = self._crossover(parent_a, parent_b)
+                    child = self._mutate(child)
+                    next_gen.append(child)
+                    
+                population = next_gen
             
         if self._stop_event.is_set():
             print(f"🛑 Solver stopped by user at Gen {self.GENERATIONS}.")
@@ -118,39 +159,20 @@ class GeneticSolver:
         result_genome = self.solve()
         return result_genome
 
-    def _evaluate(self, genome):
-        # Create a fresh engine instance for this run
-        # The solver should not depend on a running GUI instance.
-        # It creates its own headless engine.
-        engine = self.engine_class(self.level_data, verbose=self.verbose)
-        
-        # Convert the genome to the format expected by simulate_run
-        placement_plan = []
-        for gene in genome:
-            # --- DEBUGGING CHECK ---
-            # This check will catch the error and provide a more useful message.
-            if 'type' not in gene or 'r' not in gene or 'c' not in gene:
-                error_msg = (
-                    f"Corrupted gene found in genome!\n"
-                    f"Genome: {genome}\n"
-                    f"Problematic Gene: {gene}"
-                )
-                raise ValueError(error_msg)
-            # The solver uses 'LOOT'/'GATE', but the engine expects 'loot'/'one_way_gate'
-            item_type = 'loot' if gene['type'] == 'LOOT' else 'one_way_gate'
-            placement_plan.append({'type': item_type, 'r': gene['r'], 'c': gene['c']})
-
-        # Run simulation
-        # Note: report keys match the headless_simulation return dict
-        report = engine.simulate_run(placement_plan, max_ticks=1500)
-        
+    def _calculate_fitness_from_report(self, report):
+        """Calculates the fitness score based on a simulation report dictionary."""
         score = 0.0
         
         # --- TIER 1: SUCCESS ---
         if report['success']:
             # Base Win Score + Speed Bonus (fewer steps is better)
             score = 100000 + (1500 - report['steps'])
-            # Bonus for collecting the gem on a winning run
+            
+            # If the level has a gem but we didn't collect it, it's not a "full" success.
+            # We keep the score high enough to be a win, but lower than a gem-win.
+            if self.has_gem and not report['gem_collected']:
+                return score # Return before the gem bonus is applied
+
             if report['gem_collected']:
                 score += 5000
             return score
