@@ -17,9 +17,9 @@ class GridTileData:
         # Navigation
         # Updated to allow absolute directions ('up', 'down', etc) from AS3 levels
         self.arrow_tile = None 
-
-        # Pairings (doors/levers, shooters/plates)
-        self.pair_id: int | None = None
+        
+        # Groupings (doors/levers, shooters/plates)
+        self.group_id: int | None = None
         self.firing_side: str | None = None
         
         # State for doors
@@ -41,6 +41,7 @@ class MapData:
         self.grid_data = [[GridTileData(r, c, 'unwalkable') for c in range(cols)] for r in range(rows)]
 
         self.start_tile = None
+        self.start_direction = 'right' # Default direction
         self.next_map_tile = None
         self.next_map_side = None
         self.gate_tile = None
@@ -55,12 +56,12 @@ class MapData:
         self.initial_gates = 1
 
         # Dictionaries for O(1) access to special tiles
-        self.lever_doors: dict[int, tuple[int, int]] = {} 
-        self.levers: dict[int, tuple[int, int]] = {}
-        self.ogres: dict[int, tuple[int, int]] = {}       
-        self.axes: dict[int, tuple[int, int]] = {}
-        self.plates: dict[int, tuple[int, int]] = {}      
-        self.shooters: dict[int, tuple[int, int]] = {}    
+        self.lever_doors: dict[int, list[tuple[int, int]]] = {} 
+        self.levers: dict[int, list[tuple[int, int]]] = {}
+        self.ogres: dict[int, list[tuple[int, int]]] = {}
+        self.axes: dict[int, list[tuple[int, int]]] = {}
+        self.plates: dict[int, list[tuple[int, int]]] = {}      
+        self.shooters: dict[int, list[tuple[int, int]]] = {}    
 
         # Gem locations
         self.gems: set[tuple[int, int]] = set()
@@ -70,9 +71,10 @@ class MapData:
             return self.grid_data[row][col]
         return None
 
-    def set_start_tile(self, row: int, col: int):
+    def set_start_tile(self, row: int, col: int, direction: str = 'right'):
         self.start_tile = (row, col)
-        self.get_tile(row, col).tile_type = 'walkable'
+        self.start_direction = direction
+        self.get_tile(row, col).tile_type = 'walkable' # Start tile is always walkable
 
     def set_next_map_tile(self, row: int, col: int, next_map_side: str):
         self.next_map_tile = (row, col)
@@ -183,6 +185,10 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             if t_char == 'S':
                 if start_pos: raise ValueError(f"Multiple start tiles ('S') found. Only one is allowed. Found at {start_pos} and ({r},{c}).")
                 start_pos = (r, c)
+                # New: Parse start direction from 'Sn', 'Se', etc.
+                dir_map = {'n': 'up', 'e': 'right', 's': 'down', 'w': 'left'}
+                start_dir = dir_map.get(id_char, 'right') # Default to 'right' if no direction specified
+                map_data.start_direction = start_dir
             elif t_char == 'F':
                 if finish_pos: raise ValueError(f"Multiple finish tiles ('F') found. Only one is allowed. Found at {finish_pos} and ({r},{c}).")
                 finish_pos = (r, c)
@@ -206,26 +212,37 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
                     tile.set_arrow_tile(direction)
                 else:
                     raise ValueError(f"Invalid direction '{id_char}' for arrow tile at ({r},{c}). Expected 'n', 's', 'e', or 'w'.")
-            # Parse pair_id for paired tiles (doors/levers, ogres/axes, plates/shooters)
             if id_char != ' ' and t_char != 'B': # Exclude boulder direction char
                 try:
-                    pid = int(id_char)
-                    tile.pair_id = pid
-                    if t_char == 'D': map_data.lever_doors[pid] = (r, c)
-                    elif t_char == 'E': map_data.levers[pid] = (r, c)
-                    elif t_char == 'T': map_data.ogres[pid] = (r, c)
-                    elif t_char == 'A': map_data.axes[pid] = (r, c)
-                    elif t_char == 'P': map_data.plates[pid] = (r, c)
-                    elif t_char == 'H': map_data.shooters[pid] = (r, c)
+                    gid = int(id_char)
+                    tile.group_id = gid
+                    if t_char == 'D': 
+                        if gid not in map_data.lever_doors: map_data.lever_doors[gid] = []
+                        map_data.lever_doors[gid].append((r, c))
+                    elif t_char == 'E': 
+                        if gid not in map_data.levers: map_data.levers[gid] = []
+                        map_data.levers[gid].append((r, c))
+                    elif t_char == 'T':
+                        if gid not in map_data.ogres: map_data.ogres[gid] = []
+                        map_data.ogres[gid].append((r, c))
+                    elif t_char == 'A':
+                        if gid not in map_data.axes: map_data.axes[gid] = []
+                        map_data.axes[gid].append((r, c))
+                    elif t_char == 'P': 
+                        if gid not in map_data.plates: map_data.plates[gid] = []
+                        map_data.plates[gid].append((r, c))
+                    elif t_char == 'H': 
+                        if gid not in map_data.shooters: map_data.shooters[gid] = []
+                        map_data.shooters[gid].append((r, c))
                 except ValueError: pass # Ignore if id_char is not an integer
-            # This condition is for parsing firing_side for shooter tiles
-            if t_char == 'H' and f_char in {'1','2','3','4'}:
-                side_map = {'1':'down', '2':'left', '3':'up', '4':'right'}
+            # This condition is for parsing firing_side for shooter tiles in custom levels
+            if t_char == 'H' and f_char in {'n','e','s','w'}: # Check for direction chars
+                side_map = {'n':'up', 'e':'right', 's':'down', 'w':'left'}
                 tile.firing_side = side_map[f_char]
 
     # --- New Validation: Check for orphan ogres ---
     for ogre_id in map_data.ogres.keys():
-        if ogre_id not in map_data.axes:
+        if ogre_id not in map_data.axes and map_data.ogres[ogre_id]:
             message = f"Ogre with ID {ogre_id} at {map_data.ogres[ogre_id]} has no corresponding axe."
             if verbose: print(f"Level Loading Error: {message}")
             raise ValueError(message)
@@ -251,7 +268,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
         raise ValueError(message)
 
     # Assign collected positions to map_data attributes using setter methods
-    map_data.set_start_tile(*start_pos)
+    map_data.set_start_tile(start_pos[0], start_pos[1], map_data.start_direction)
     map_data.set_gate_tile(*gate_pos)
     map_data.set_key_tile(*key_pos)
 
@@ -354,9 +371,13 @@ def load_as3_level(level_string: str) -> MapData:
 
         # --- Icon Parsing ---
         if icon_id > 0:
+            # For levers/doors, the group_id is based on the parentID from the editor.
+            group_idx = parent_id - 1 if parent_id > 0 else 0
             # START
             if icon_id == 165:
-                map_data.set_start_tile(c_y, c_x)
+                as3_dir_map = {0: 'up', 1: 'right', 2: 'down', 3: 'left'}
+                start_dir = as3_dir_map.get(icon_dir, 'right') # Default to right
+                map_data.set_start_tile(c_y, c_x, start_dir)
             
             # FINISH (NextMap)
             elif icon_id == 146:
@@ -379,45 +400,57 @@ def load_as3_level(level_string: str) -> MapData:
             # LEVER (E)
             elif icon_id == 162:
                 tile.tile_type = 'lever'
-                tile.pair_id = parent_id
-                map_data.levers[parent_id] = (c_y, c_x)
+                tile.group_id = group_idx
+                if group_idx not in map_data.levers: map_data.levers[group_idx] = []
+                map_data.levers[group_idx].append((c_y, c_x))
                 
             # LEVER DOOR (D)
             elif icon_id == 163:
                 tile.tile_type = 'lever_door'
-                tile.pair_id = parent_id
-                map_data.lever_doors[parent_id] = (c_y, c_x)
+                tile.group_id = group_idx
+                if group_idx not in map_data.lever_doors: map_data.lever_doors[group_idx] = []
+                map_data.lever_doors[group_idx].append((c_y, c_x))
                 
-            # OGRE (T)
-            elif icon_id == 190:
+            # OGRE (T) - 190 (Green), 191 (Red/Hobgoblin)
+            elif icon_id == 190 or icon_id == 191:
                 tile.tile_type = 'ogre'
-                tile.pair_id = parent_id
-                map_data.ogres[parent_id] = (c_y, c_x)
+                # Ogres/Axes use a fixed group ID based on color, not parentID.
+                ogre_group_id = 1 if icon_id == 191 else 0 # 0 for Green, 1 for Red
+                tile.group_id = ogre_group_id
+                # Append to list to support multiple ogres of the same ID
+                if ogre_group_id not in map_data.ogres: map_data.ogres[ogre_group_id] = []
+                map_data.ogres[ogre_group_id].append((c_y, c_x))
                 
-            # AXE (A)
-            elif icon_id == 172:
+            # AXE (A) - 172 (Green), 173 (Red)
+            elif icon_id == 172 or icon_id == 173: # Green Axe, Red Axe
                 tile.tile_type = 'axe'
-                tile.pair_id = parent_id
-                map_data.axes[parent_id] = (c_y, c_x)
+                # Assign a fixed group ID based on color.
+                axe_group_id = 1 if icon_id == 173 else 0 # 0 for Green, 1 for Red
+                tile.group_id = axe_group_id
+                if axe_group_id not in map_data.axes: 
+                    map_data.axes[axe_group_id] = []
+                map_data.axes[axe_group_id].append((c_y, c_x))
             
             # ONE WAY GATE
             elif icon_id == 231:
                 tile.tile_type = 'one_way_gate'
                 tile.blocked = True 
 
-            # --- UNIMPLEMENTED / IGNORED LOGIC ---
+            #STEP PLATE that triggers an arrow to be shot
             elif icon_id == 160: # Plate
                 tile.tile_type = 'plate'
-                tile.pair_id = parent_id
-                map_data.plates[parent_id] = (c_y, c_x)
+                tile.group_id = group_idx
+                if group_idx not in map_data.plates: map_data.plates[group_idx] = []
+                map_data.plates[group_idx].append((c_y, c_x))
             elif icon_id == 161: # Shooter
                 tile.tile_type = 'shooter'
-                tile.pair_id = parent_id
+                tile.group_id = group_idx
                 # AS3 shooter direction is where it *faces*, Python engine needs firing side
                 side_map = {0: 'up', 1: 'right', 2: 'down', 3: 'left'} 
                 # Note: This might need inversion depending on engine logic (firing side vs firing dir)
                 tile.firing_side = side_map.get(icon_dir, 'left')
-                map_data.shooters[parent_id] = (c_y, c_x)
+                if group_idx not in map_data.shooters: map_data.shooters[group_idx] = []
+                map_data.shooters[group_idx].append((c_y, c_x))
             elif 130 <= icon_id <= 139: # Gems
                 tile.tile_type = 'gem'
                 map_data.gems.add((c_y, c_x))

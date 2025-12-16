@@ -28,10 +28,9 @@ class GameEngine:
         # Entities
         self.questy_pos = self.map_data.start_tile
         self.questy_entry_direction = None # Where we entered the current tile FROM
-        self.questy_facing_direction = 'right' # Default facing
+        self.questy_facing_direction = self.map_data.start_direction # Set from level data
         self.inventory = []
-        
-        self.held_axe: int | None = None # pair_id of the held axe
+        self.held_axe: int | None = None # group_id of the held axe
         
         # Resources (Simulation Limits)
         self.available_loot = self.map_data.initial_loot
@@ -54,7 +53,6 @@ class GameEngine:
 
         # --- Headless State Tracking ---
         self.active_loot = set() # Positions of loot currently on the map
-        self.uncollected_axes = set() # pair_ids of axes on the map
         self.gem_collected = False # Whether the gem has been picked up
 
     def _initialize_boulders(self):
@@ -242,7 +240,6 @@ class GameEngine:
 
             self.questy_pos = self.map_data.start_tile
             self.active_loot = {pos for pos, type in self.placed_items.items() if type == 'loot'}
-            self.uncollected_axes = set(self.map_data.axes.keys())
             self.gem_collected = False # Reset gem status on simulation start
 
     def stop_simulation(self):
@@ -259,7 +256,6 @@ class GameEngine:
         self.inventory.clear()
         self.held_axe = None
         self.active_loot.clear()
-        self.uncollected_axes.clear()
         self.arrows.clear()
         self.gem_collected = False
 
@@ -281,12 +277,11 @@ class GameEngine:
         self.state = GameState.EDITING
         self.status_message = "Reset"
         self.questy_pos = self.map_data.start_tile
-        self.questy_facing_direction = 'right'
+        self.questy_facing_direction = self.map_data.start_direction
         self.questy_entry_direction = None
         self.inventory.clear()
         self.held_axe = None
         self.active_loot.clear()
-        self.uncollected_axes.clear()
         self.arrows.clear()
         self.gem_collected = False
         
@@ -309,8 +304,9 @@ class GameEngine:
 
     def _reset_transient_mechanics(self):
         # Close all lever doors
-        for pos in self.map_data.lever_doors.values():
-            self.map_data.get_tile(*pos).is_open = False
+        for door_list in self.map_data.lever_doors.values():
+            for pos in door_list:
+                self.map_data.get_tile(*pos).is_open = False
 
         # Reset one-way gates: map-loaded start closed, user-placed start open
         for r in range(self.map_data.rows):
@@ -320,12 +316,12 @@ class GameEngine:
                     # If it's a user-placed OWG, it starts open. Otherwise, it starts closed.
                     tile.blocked = not ((r, c) in self.placed_items and self.placed_items[(r, c)] == 'one_way_gate')
 
-        # Revive all ogres
-        for pos in self.map_data.ogres.values():
-            self.map_data.get_tile(*pos).is_alive = True
+        # Revive all ogres (Now handles lists of positions for each ID)
+        for ogre_list in self.map_data.ogres.values():
+            for pos in ogre_list:
+                self.map_data.get_tile(*pos).is_alive = True
 
-        # Reset all axes to be uncollected
-        self.uncollected_axes = set(self.map_data.axes.keys())
+        # Axes are now static tiles until picked up, reset handled by map deepcopy
 
     def _fire_arrow(self, shooter_pos: tuple[int, int]):
         """Creates and fires an arrow from a shooter tile."""
@@ -333,14 +329,24 @@ class GameEngine:
         if not shooter_tile or shooter_tile.tile_type != 'shooter' or not shooter_tile.firing_side:
             return
 
-        # AS3: Arrow direction is the SAME as the shooter's firing side (icon_dir)
-        direction = shooter_tile.firing_side
-
-        # Arrow starts on the shooter tile itself
+        # --- Corrected Arrow Firing Logic ---
+        # The shooter's `firing_side` is the direction it FACES.
+        # The arrow TRAVELS in this same direction.
+        arrow_travel_direction = shooter_tile.firing_side
+        
+        # The arrow SPAWNS on the tile BEHIND the shooter.
+        # This is the opposite of its facing/travel direction.
+        spawn_direction_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
+        spawn_direction = spawn_direction_map.get(arrow_travel_direction)
+        
         r, c = shooter_pos
-        self.arrows.append(Arrow(r, c, direction))
+        deltas = {'up': (-1, 0), 'down': (1, 0), 'left': (0, -1), 'right': (0, 1)} # Standard deltas
+        dr, dc = deltas.get(spawn_direction, (0, 0))
+        start_r, start_c = r + dr, c + dc
+
+        self.arrows.append(Arrow(start_r, start_c, arrow_travel_direction))
         if self.verbose:
-            print(f"  [Arrow]: Fired from ({r},{c}) in direction '{direction}'.")
+            print(f"  [Arrow]: Fired from shooter at ({r},{c}), arrow starts at ({start_r},{start_c}) traveling '{arrow_travel_direction}'.")
 
     def is_tile_walkable_for_vision(self, r, c) -> bool:
         """
@@ -590,7 +596,7 @@ class GameEngine:
         # 1. Kill Ogre
         if tile.tile_type == 'ogre' and tile.is_alive:
             tile.is_alive = False
-            self.uncollected_axes.discard(tile.pair_id) # Ogre is dead, axe is no longer needed
+            # Axe persistence is now implicit (tile-based), no need to update a list.
             if self.verbose: print(f"  [Boulder]: Crushed ogre at {pos}.")
             
         # 2. Trigger Plate
@@ -598,17 +604,17 @@ class GameEngine:
             # Simplified: Need mechanism to fire arrow.
             # Engine currently doesn't simulate arrow projectiles dynamically?
             # Assuming 'plate' logic needs to be robust. 
-            if tile.pair_id in self.map_data.shooters:
-                shooter_pos = self.map_data.shooters[tile.pair_id]
-                self._fire_arrow(shooter_pos)
+            if tile.group_id is not None and tile.group_id in self.map_data.shooters:
+                for shooter_pos in self.map_data.shooters[tile.group_id]:
+                    self._fire_arrow(shooter_pos)
 
         # 3. Trigger Lever
-        if tile.tile_type == 'lever' and tile.pair_id is not None:
-            if tile.pair_id in self.map_data.lever_doors:
-                dr, dc = self.map_data.lever_doors[tile.pair_id]
-                dt = self.map_data.get_tile(dr, dc)
-                dt.is_open = not dt.is_open
-                if self.verbose: print(f"  [Boulder]: Flipped lever {tile.pair_id}.")
+        if tile.tile_type == 'lever' and tile.group_id is not None:
+            if tile.group_id in self.map_data.lever_doors:
+                for door_pos in self.map_data.lever_doors[tile.group_id]:
+                    door_tile = self.map_data.get_tile(*door_pos)
+                    door_tile.is_open = not door_tile.is_open
+                if self.verbose: print(f"  [Boulder]: Flipped lever group {tile.group_id}.")
 
         # 4. Close One-Way Gate
         if tile.tile_type == 'one_way_gate':
@@ -669,7 +675,7 @@ class GameEngine:
                 target_tile = self.map_data.get_tile(*arrow.pos)
                 if target_tile and target_tile.tile_type == 'ogre' and target_tile.is_alive:
                     target_tile.is_alive = False
-                    self.uncollected_axes.discard(target_tile.pair_id)
+                    # Axe persistence is now implicit.
                     arrow.is_destroyed = True
                     if self.verbose: print(f"  [Arrow]: Killed ogre at {arrow.pos}.")
                     break
@@ -713,77 +719,84 @@ class GameEngine:
         r, c = self.questy_pos
         current_tile = self.map_data.get_tile(r, c)
 
-        # --- Pre-Move Interaction Check (AS3 "UpdateLocation" logic) ---
-        # The original game checks for plate triggers on the tile Questy is *leaving*.
-        if current_tile.tile_type == 'plate' and current_tile.pair_id is not None:
-            if self.verbose: print(f"  [Interaction]: Questy is on plate {current_tile.pair_id} at ({r},{c}) before moving.")
-            if current_tile.pair_id in self.map_data.shooters:
-                shooter_pos = self.map_data.shooters[current_tile.pair_id]
-                self._fire_arrow(shooter_pos)
-
-        # --- 1. Loot Distraction Check (Priority Over Normal AI) ---
-        distraction_dir = self._check_loot_distraction(r, c)
-        
-        exit_direction = None
-        
-        if distraction_dir:
-            if self.verbose: print(f"Game engine : Questy sees loot to the {distraction_dir}!")
-            exit_direction = distraction_dir
+        # --- 1. Handle the very first move ---
+        # On the first tick, Questy has no entry_direction. His move is determined
+        # solely by his initial facing direction, set from the level data.
+        if self.questy_entry_direction is None:
+            exit_direction = self.questy_facing_direction
+            if self.verbose:
+                print(f"Game engine: First move. Using initial direction: '{exit_direction}'")
         else:
-            # --- 2. Standard Wall Following / Arrow Logic ---
-            neighbors = {
-                'up': (r - 1, c),
-                'down': (r + 1, c),
-                'left': (r, c - 1),
-                'right': (r, c + 1)
-            }
+            # --- Pre-Move Interaction Check (AS3 "UpdateLocation" logic) ---
+            # The original game checks for plate triggers on the tile Questy is *leaving*.
+            if current_tile.tile_type == 'plate' and current_tile.group_id is not None:
+                if current_tile.group_id in self.map_data.shooters:
+                    for shooter_pos in self.map_data.shooters[current_tile.group_id]:
+                        self._fire_arrow(shooter_pos)
+
+            # --- 2. Loot Distraction Check (Priority Over Normal AI) ---
+            distraction_dir = self._check_loot_distraction(r, c)
             
-            valid_exits = []
-            for d, (nr, nc) in neighbors.items():
-                if self.is_tile_walkable(nr, nc):
-                    valid_exits.append(d)
-
-            if len(valid_exits) == 0:
-                self.status_message = "Stuck!"
-                self.state = GameState.LOST
-                return
-            elif len(valid_exits) == 1:
-                exit_direction = valid_exits[0]
+            exit_direction = None
+            
+            if distraction_dir:
+                if self.verbose: print(f"Game engine : Questy sees loot to the {distraction_dir}!")
+                exit_direction = distraction_dir
             else:
-                opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
-                candidates = [d for d in valid_exits if d != self.questy_entry_direction] 
+                # --- 3. Standard Wall Following / Arrow Logic ---
+                neighbors = {
+                    'up': (r - 1, c),
+                    'down': (r + 1, c),
+                    'left': (r, c - 1),
+                    'right': (r, c + 1)
+                }
+                
+                valid_exits = []
+                for d, (nr, nc) in neighbors.items():
+                    if self.is_tile_walkable(nr, nc):
+                        valid_exits.append(d)
 
-                if len(candidates) == 1:
-                    exit_direction = candidates[0]
-                elif len(candidates) > 1:
-                    
-                    if len(valid_exits) == 3:
-                        all_dirs = ['up', 'right', 'down', 'left']
-                        closed_sides = [d for d in all_dirs if d not in valid_exits]
-                        closed_side = closed_sides[0]
+                if len(valid_exits) == 0:
+                    self.status_message = "Stuck!"
+                    self.state = GameState.LOST
+                    return
+                elif len(valid_exits) == 1:
+                    exit_direction = valid_exits[0]
+                else:
+                    opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
+                    candidates = [d for d in valid_exits if d != self.questy_entry_direction] 
+
+                    if len(candidates) == 1:
+                        exit_direction = candidates[0]
+                    elif len(candidates) > 1:
                         
-                        # Check if Questy is entering the T-junction from the stem (heading towards the wall)
-                        if self.questy_entry_direction == opposite_map[closed_side]:
-                            # --- ABSOLUTE DIRECTION ARROW LOGIC ---
-                            # If the tile has an absolute arrow direction (e.g., 'up', 'left') 
-                            # AND that direction is a valid candidate to exit, take it.
-                            if current_tile.arrow_tile and current_tile.arrow_tile in candidates:
-                                exit_direction = current_tile.arrow_tile
+                        if len(valid_exits) == 3:
+                            all_dirs = ['up', 'right', 'down', 'left']
+                            closed_sides = [d for d in all_dirs if d not in valid_exits]
+                            closed_side = closed_sides[0]
+                            
+                            # Check if Questy is entering the T-junction from the stem (heading towards the wall)
+                            if self.questy_entry_direction == opposite_map[closed_side]:
+                                # --- ABSOLUTE DIRECTION ARROW LOGIC ---
+                                # If the tile has an absolute arrow direction (e.g., 'up', 'left') 
+                                # AND that direction is a valid candidate to exit, take it.
+                                if current_tile.arrow_tile and current_tile.arrow_tile in candidates:
+                                    exit_direction = current_tile.arrow_tile
+                                else:
+                                    # Default logic if no arrow or arrow points to wall:
+                                    # Try going straight (opposite of entry), if not valid, pick first candidate.
+                                    exit_direction = opposite_map[self.questy_entry_direction]
+                                    if exit_direction not in candidates: 
+                                        exit_direction = candidates[0]
                             else:
-                                # Default logic if no arrow or arrow points to wall:
-                                # Try going straight (opposite of entry), if not valid, pick first candidate.
-                                exit_direction = opposite_map[self.questy_entry_direction]
-                                if exit_direction not in candidates: 
-                                    exit_direction = candidates[0]
+                                # Not hitting the wall head-on, so standard flow applies 
+                                # (usually straight through the top of the T)
+                                ideal = opposite_map[self.questy_entry_direction]
+                                exit_direction = ideal if ideal in candidates else candidates[0]
                         else:
-                            # Not hitting the wall head-on, so standard flow applies 
-                            # (usually straight through the top of the T)
+                            # Crossroads or open area
                             ideal = opposite_map[self.questy_entry_direction]
                             exit_direction = ideal if ideal in candidates else candidates[0]
-                    else:
-                        # Crossroads or open area
-                        ideal = opposite_map[self.questy_entry_direction]
-                        exit_direction = ideal if ideal in candidates else candidates[0]
 
         if not exit_direction:
             self.state = GameState.LOST
@@ -794,7 +807,6 @@ class GameEngine:
         # Check Win Condition
         if self.questy_pos == self.map_data.next_map_tile:
             if self.verbose:
-                print("Questy reached the end of the level!")
                 # Check if a gem exists in the level at all.
                 if self.map_data.gems:
                     if self.gem_collected:
@@ -839,31 +851,38 @@ class GameEngine:
             self.inventory.append('key')
             if self.verbose:
                 print("Game engine : Picked up main gate key!")
-        
-        if tile.tile_type == 'axe' and tile.pair_id is not None and tile.pair_id in self.uncollected_axes:
-            axe_id = tile.pair_id
+
+        if tile.tile_type == 'axe':
+            axe_id = tile.group_id
+            current_pos = (r, c)
+
+            # Remove the visual of the picked-up axe from the map
+            tile.tile_type = 'walkable'
+            tile.group_id = None
+
             if self.held_axe is None:
                 # Pick up new axe
                 self.held_axe = axe_id
-                self.uncollected_axes.remove(axe_id)
                 if self.verbose: print(f"Game engine : Picked up axe {axe_id}.")
-            else: # Swapping axes
-                # Drop old axe
-                self.uncollected_axes.add(self.held_axe)
-                if self.verbose: print(f"Game engine : Dropped axe {self.held_axe}.")
-                # Pick up new axe
+            else:  # Swapping axes
+                # Place the OLD axe on the current tile
+                old_axe_id = self.held_axe
+                tile.tile_type = 'axe' # This tile becomes an axe again
+                tile.group_id = old_axe_id
+
+                if self.verbose: print(f"Game engine : Dropped axe {self.held_axe} and picked up axe {axe_id}.")
+
+                # Hold the new axe
                 self.held_axe = axe_id
-                self.uncollected_axes.remove(axe_id)
-                if self.verbose: print(f"Game engine : Picked up axe {axe_id}.")
         
         if tile.tile_type == 'ogre' and tile.is_alive:
-            if self.held_axe == tile.pair_id:
+            if self.held_axe == tile.group_id:
                 tile.is_alive = False
-                if self.verbose: print(f"Game engine : Defeated ogre {tile.pair_id}!")
+                if self.verbose: print(f"Game engine : Defeated ogre {tile.group_id}!")
             else:
                 self.state = GameState.LOST
                 self.status_message = "Killed by an ogre!"
-                if self.verbose: print(f"Game engine : Questy killed by ogre {tile.pair_id}!")
+                if self.verbose: print(f"Game engine : Questy killed by ogre {tile.group_id}!")
 
         if (r, c) in self.active_loot:
             self.active_loot.remove((r, c))
@@ -874,15 +893,6 @@ class GameEngine:
             self.gem_collected = True
             if self.verbose:
                 print(f"Game engine : Questy picked up the gem at ({r}, {c})!")
-
-        if tile.tile_type == 'lever' and tile.pair_id is not None:
-            if tile.pair_id in self.map_data.lever_doors:
-                was_open = self.map_data.get_tile(*self.map_data.lever_doors[tile.pair_id]).is_open
-                dr, dc = self.map_data.lever_doors[tile.pair_id]
-                dt = self.map_data.get_tile(dr, dc)
-                dt.is_open = not dt.is_open
-                if self.verbose:
-                    print(f"Game engine : Lever {tile.pair_id} pressed.")
 
         if tile.tile_type == 'one_way_gate':
             if not tile.blocked:

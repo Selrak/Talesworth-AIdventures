@@ -980,7 +980,7 @@ class GameGUI:
                 outline_width = 0
 
                 if tile.tile_type == 'lever_door':
-                    idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
+                    idx = tile.group_id % len(LEVER_DOOR_COLORS) if tile.group_id is not None else 0
                     door_color = LEVER_DOOR_COLORS[idx]
                     # Only fill with solid color if the door is CLOSED
                     if not tile.is_open:
@@ -1019,7 +1019,7 @@ class GameGUI:
                 
                 # --- Corrected: Draw semi-transparent overlay for open doors ---
                 if tile.tile_type == 'lever_door' and tile.is_open:
-                    idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0 # Redundant but safe
+                    idx = tile.group_id % len(LEVER_DOOR_COLORS) if tile.group_id is not None else 0 # Redundant but safe
                     door_color_hex = LEVER_DOOR_COLORS[idx]
 
                     # Create a unique key for the cache
@@ -1077,16 +1077,16 @@ class GameGUI:
                     else:
                         self.canvas.create_text(cx, cy, text="💰", font=("Helvetica", TILE_SIZE//2), fill="gold")
                 
-                if tile.tile_type == 'axe' and tile.pair_id is not None and (tile.pair_id in self.engine.uncollected_axes or self.engine.state == GameState.EDITING):
-                    img_key = f'axe_{tile.pair_id}'
+                if tile.tile_type == 'axe' and tile.group_id is not None:
+                    img_key = f'axe_{tile.group_id}'
                     if img_key in self.images:
                         self.canvas.create_image(cx, cy, image=self.images[img_key])
                     else: # Fallback
-                        idx = tile.pair_id % len(OGRE_AXE_COLORS) if tile.pair_id is not None else 0
+                        idx = tile.group_id % len(OGRE_AXE_COLORS) if tile.group_id is not None else 0
                         self.canvas.create_text(cx, cy, text="A", font=("Arial", 12), fill=OGRE_AXE_COLORS[idx])
 
-                if tile.tile_type == 'ogre' and tile.is_alive and tile.pair_id is not None:
-                    img_key = f'ogre_{tile.pair_id}'
+                if tile.tile_type == 'ogre' and tile.is_alive and tile.group_id is not None:
+                    img_key = f'ogre_{tile.group_id}'
                     if img_key in self.images:
                         self.canvas.create_image(cx, cy, image=self.images[img_key])
 
@@ -1099,7 +1099,7 @@ class GameGUI:
                         self.canvas.create_text(cx, cy, text="GATE", font=("Arial", 8), fill="purple")
                         if tile.blocked: self.canvas.create_line(x0, y0, x1, y1, fill="red", width=3)
                 if tile.tile_type == 'lever':
-                    idx = tile.pair_id % len(LEVER_DOOR_COLORS) if tile.pair_id is not None else 0
+                    idx = tile.group_id % len(LEVER_DOOR_COLORS) if tile.group_id is not None else 0
                     self.canvas.create_oval(cx-10, cy-10, cx+10, cy+10, fill=LEVER_DOOR_COLORS[idx], outline="black", width=2)
                 
                 if tile.tile_type == 'plate' and 'plate' in self.images:

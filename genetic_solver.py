@@ -30,7 +30,7 @@ class GeneticSolver:
         
         # Solver Configuration
         self.POPULATION_SIZE = 50
-        self.GENERATIONS = 100
+        self.GENERATIONS = 1000
         self.MUTATION_RATE = 0.2
         self.TOURNAMENT_SIZE = 3
         self.ELITISM_COUNT = 10

@@ -20,10 +20,10 @@ Levels contain:
 - The gate tile: a unique tile with a locked gate in it. The tile is walkable if Questy has the key. Else it is unwalkable.
 - The key: a unique tile in the level that contains the key. This tile is therefore both walkable and otherwise empty (e.g. not a pit or anything else).
 - A pair of death trap tiles: the plate and the shooter tile. The plate tile is walkable and cannot receive items - neither at load nor by later placement. When stepping on it the shooter tile fires the arrow. The shooter tile is a walkable tile that can accept objects. One of the 4 sides is permanently closed and marked as the firing side. When Questy steps on the plate in the plate tile, an arrow is fired from the center of the shooter tile in the direction opposite of the firing side. The arrow moves at twice the speed of Questy. If an arrow is ever located in the same tile as Questy he dies. There is at most one death trap per level.
-- Pairs of lever doors + levers. Lever doors are tiles that are either open and thus walkable or closed and not walkable. They all begin closed at level startup. Walking on a lever tile toggles the door status between open and closed (lever tiles are always walkable). Doors + lever always come in pairs, recognized by a common color on the display. Neither door nor lever tiles accept items.
-- Pairs of ogre + axe tiles: recognized to belong to the same pair by their color. When walking on an axe tile, Questy picks up the axe from that tile. If he already has an axe then he drops it back at this tile, as he can only hold one axe at a time. When walking on an ogre tile, if the ogre is alive: if Questy has got the corresponding axe from the pair then the ogre is killed forever (until reset), it visually disappears from the tile and the tile becomes simply walkable. If Questy does NOT have the corresponding axe then the ogre kills him.
+- Groups of lever doors + levers. Lever doors are tiles that are either open and thus walkable or closed and not walkable. They all begin closed at level startup. Walking on a lever tile toggles the status of all doors of the group between open and closed (lever tiles are always walkable). Doors + lever always come in groups, recognized by a common color on the display. Neither door nor lever tiles accept items.
+- Groups of ogre and axes : tiles with ogres and tiles with axes. Recognized to belong to the same group by their color. When walking on an axe tile, Questy picks up the axe from that tile. If he already has an axe but of another color, then he drops the axe of the other color at this tile, as he can only hold one axe at a time. When walking on an ogre tile, if the ogre is alive: if Questy has got an axe from the same group (with the  corresponding color) then the ogre is killed forever (until reset), it visually disappears from the tile and the tile becomes simply walkable. If Questy does NOT have an axe of the corresponding color then the ogre kills him.
 
-Possible colors for pairs (ogre+axe, door+lever) are the usual 6: magenta, cyan, yellow, red, green, blue. Order for ogres is GRBYCM and for doors is Magenta, Yellow, Cyan, Blue, Red, Green. In the original game, there are only green enemies (called ogres) and red enemies (called hobgoblins) but in this clone we'll allow for more than just that and call them all ogres.
+Possible colors for groups (ogre+axe, door+lever) are the usual 6: magenta, cyan, yellow, red, green, blue. Order for ogres is GRBYCM and for doors is Magenta, Yellow, Cyan, Blue, Red, Green. In the original game, there are only green enemies (called ogres) and red enemies (called hobgoblins) but in this clone we'll allow for more than just that and call them all ogres.
 
 
 Game dynamics:
@@ -54,11 +54,11 @@ The list of possible tile keys is:
 - For arrow tiles:
     - Zx: "arrowTile" is x, where x is one of n, s, e, w (north, south, east, west). These tiles are always walkable.
 - P for plate tiles; Pn is the plate tile of the death trap number n
-- H for shooter tiles; Hnm is the shooter of death trap number n. The shooter is located on side m.
-- T for ogre tiles; Tn is the ogre tile of pair number n.
-- A for axe tile; An is the axe tile of pair number n.
-- D for lever door tiles; Dn is the door tile of pair number n.
-- E for lever tiles; En is the lever tile of pair number n.
+- H for shooter tiles; Hnm is the shooter of death trap number n. The shooter is located on side m, where m is one of n, e, s or w, and therefore fires in the opposite direction.
+- T for ogre tiles; ogre Tn is killed by any axe in group n.
+- A for axe tile; axe An kills any ogre in group n.
+- D for lever door tiles; door Dn is toggled by any lever in group n.
+- E for lever tiles; level En toggles any door in group  n.
 - B for boulders, Bx with x = n, e, s, w standing for north, east, south, west : this boulder starts to roll in the x direction.
 - → for OWGs
 
