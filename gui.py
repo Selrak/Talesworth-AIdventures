@@ -742,12 +742,13 @@ class GameGUI:
         # Use a queue to get progress and results back from the thread
         result_queue = Queue()
 
-        def progress_callback(generation, fitness, best_genome, is_new_best):
+        def progress_callback(generation, fitness, best_genome, is_new_best, mutation_rate):
             """Function to be called from the solver thread to update progress."""
             result_queue.put({
                 'type': 'progress', 
                 'gen': generation, 
                 'fitness': fitness, 
+                'mutation_rate': mutation_rate,
                 'genome': best_genome if is_new_best else None # Only send genome if it's a new best
             })
 
@@ -763,7 +764,12 @@ class GameGUI:
                 solution = self.solver_instance.solve()
                 result_queue.put({'type': 'done', 'solution': solution, 'stopped': self.solver_instance._stop_event.is_set()})
             except Exception as e:
-                result_queue.put({'type': 'error', 'message': str(e)})
+                # New: Print the full error to the console for debugging
+                import traceback
+                print("--- GENETIC SOLVER ERROR ---")
+                traceback.print_exc()
+                print("----------------------------")
+                result_queue.put({'type': 'error', 'message': "An error occurred."})
 
         # Start the solver in a new thread
         solver_thread = threading.Thread(target=solver_thread_func, daemon=True)
@@ -776,7 +782,8 @@ class GameGUI:
                 message = result_queue.get_nowait()
                 if message['type'] == 'progress':
                     # Update the overlay text
-                    info_label.config(text=f"Solving...\nGeneration: {message['gen']}\nBest Fitness: {message['fitness']:.0f}")
+                    mut_rate = message.get('mutation_rate', 0.0)
+                    info_label.config(text=f"Solving...\nGeneration: {message['gen']}\nBest Fitness: {message['fitness']:.0f}\nMutation Rate: {mut_rate:.2f}")
                     # If the message contains a genome, it's a new best. Apply it.
                     new_best_genome = message.get('genome')
                     if new_best_genome:
@@ -803,7 +810,7 @@ class GameGUI:
                 elif message['type'] == 'error':
                     self.solver_running = False
                     self.solver_instance = None
-                    info_label.config(text=f"Error during solving:\n{message['message']}")
+                    info_label.config(text="Error during solving.")
                     self.root.after(3000, self.solver_overlay.destroy)
                     self._refresh_gui_state()
 

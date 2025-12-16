@@ -55,6 +55,10 @@ class GameEngine:
         self.active_loot = set() # Positions of loot currently on the map
         self.gem_collected = False # Whether the gem has been picked up
 
+        # --- AI/Solver State Tracking (Initialize for consistency) ---
+        self.items_triggered_count = 0
+        self.event_log = []
+
     def _initialize_boulders(self):
         """Sets up the initial state and direction of boulders."""
         self.boulders.clear()
@@ -297,6 +301,9 @@ class GameEngine:
                 self.request_loot_placement(r, c)
             elif item_type == 'one_way_gate':
                 self.place_gate(r, c)
+
+        self.items_triggered_count = 0
+        self.event_log = [] # Stores sequence: ['KEY', 'OPEN_DOOR_1', 'LOOT_3_4']
 
         # This resets doors, ogres, etc., to their starting state on the fresh map.
         self._reset_transient_mechanics()
@@ -845,10 +852,12 @@ class GameEngine:
             if self.verbose:
                 print("Game engine : Questy died of falling into a pit!")
             self.state = GameState.LOST
+            self.event_log.append("DIED_PIT")
             return
 
         if (r, c) == self.map_data.key_tile and 'key' not in self.inventory:
             self.inventory.append('key')
+            self.event_log.append("KEY_GATE")
             if self.verbose:
                 print("Game engine : Picked up main gate key!")
 
@@ -863,6 +872,7 @@ class GameEngine:
             if self.held_axe is None:
                 # Pick up new axe
                 self.held_axe = axe_id
+                self.event_log.append(f"GOT_AXE_{axe_id}")
                 if self.verbose: print(f"Game engine : Picked up axe {axe_id}.")
             else:  # Swapping axes
                 # Place the OLD axe on the current tile
@@ -874,30 +884,52 @@ class GameEngine:
 
                 # Hold the new axe
                 self.held_axe = axe_id
+                self.event_log.append(f"GOT_AXE_{axe_id}")
         
         if tile.tile_type == 'ogre' and tile.is_alive:
             if self.held_axe == tile.group_id:
                 tile.is_alive = False
                 if self.verbose: print(f"Game engine : Defeated ogre {tile.group_id}!")
+                self.event_log.append(f"KILLED_OGRE_{tile.group_id}")
             else:
                 self.state = GameState.LOST
                 self.status_message = "Killed by an ogre!"
                 if self.verbose: print(f"Game engine : Questy killed by ogre {tile.group_id}!")
+                self.event_log.append(f"DIED_OGRE_{tile.group_id}")
 
         if (r, c) in self.active_loot:
             self.active_loot.remove((r, c))
+            self.items_triggered_count += 1
+            self.event_log.append(f"USED_LOOT_{r}_{c}")
             if self.verbose:
                 print(f"Game engine : Questy picked up loot at ({r}, {c}).")
         
         if tile.tile_type == 'gem' and not self.gem_collected:
             self.gem_collected = True
+            self.event_log.append("GOT_GEM")
             if self.verbose:
                 print(f"Game engine : Questy picked up the gem at ({r}, {c})!")
 
         if tile.tile_type == 'one_way_gate':
             if not tile.blocked:
                 tile.blocked = True
+                self.event_log.append(f"CLOSED_GATE_{r}_{c}")
+                # Check if this was a user-placed gate
+                if (r, c) in self.placed_items and self.placed_items[(r, c)] == 'one_way_gate':
+                    self.items_triggered_count += 1
                 if self.verbose: print(f"  [Questy]: Closed one-way gate at {self.questy_pos}.")
+
+        if tile.tile_type == 'lever' and tile.group_id is not None:
+            group_id = tile.group_id
+            if group_id in self.map_data.lever_doors:
+                self.event_log.append(f"OPEN_DOOR_{group_id}")
+                for door_pos in self.map_data.lever_doors[group_id]:
+                    door_tile = self.map_data.get_tile(*door_pos)
+                    if door_tile:
+                        door_tile.is_open = not door_tile.is_open
+                if self.verbose:
+                    state = "opened" if self.map_data.get_tile(*self.map_data.lever_doors[group_id][0]).is_open else "closed"
+                    print(f"Game engine : Questy flipped lever for door group {group_id}, which are now {state}.")
 
     def _check_boulder_collisions(self):
         """Checks if Questy has been hit by a boulder after movement."""
@@ -963,6 +995,7 @@ class GameEngine:
         final_pos = self.questy_pos if self.questy_pos else path_history[-1]
         final_dist = abs(final_pos[0] - exit_pos[0]) + abs(final_pos[1] - exit_pos[1])
 
+        # RETURN UPDATED REPORT
         return {
             'success': self.state == GameState.WON,
             'steps': ticks,
@@ -970,5 +1003,8 @@ class GameEngine:
             'gem_collected': self.gem_collected,
             'unique_tiles_visited': len(unique_tiles),
             'final_distance_to_exit': final_dist,
-            'path_history': path_history
+            'path_history': path_history,
+            'has_gate_key': 'key' in self.inventory,
+            'items_triggered': self.items_triggered_count,
+            'event_log': self.event_log
         }
