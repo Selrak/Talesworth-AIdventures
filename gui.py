@@ -1,14 +1,16 @@
 import tkinter as tk
 import sys
 import io
-import multiprocessing
-import re
 import json
 import os
 import threading
 from queue import Queue
+import signal
 from engine import GameEngine, GameState
 from level import load_default_level, load_level_from_file, ORIGINAL_LEVELS, load_as3_level
+import multiprocessing
+import re
+
 try:
     from genetic_solver import GeneticSolver
     from PIL import Image, ImageTk, ImageOps
@@ -22,29 +24,94 @@ except ImportError:
     print("CairoSVG library not found. Please install it for SVG support: pip install CairoSVG")
     sys.exit(1)
 
+try:
+    import ctypes
+except ImportError:
+    ctypes = None
+
+
 # --- Configuration ---
 TILE_SIZE = 50 
 COLOR_WALKABLE = "#F5F5DC"   
 COLOR_UNWALKABLE = "#4B3621"  
 COLOR_PIT = "#202020"         
-COLOR_START = "#7CFC00"       
-COLOR_NEXT_MAP = "#DAA520"    
+COLOR_START = "#32DF14"    
+COLOR_NEXT_MAP = "#EA220B"    
 COLOR_GATE = "#A9A9A9"        
 COLOR_KEY_TEXT = "#FFD700"    
 COLOR_GRID_LINE = "#000000"   
+COLOR_STATS_BG = "#2F2F2F"
 LEVER_DOOR_COLORS = ["#FF00FF", "#FFFF00", "#00FFFF", "#0000FF", "#FF0000", "#00FF00"]
 OGRE_AXE_COLORS = ["#00FF00", "#FF0000", "#0000FF", "#FFFF00", "#00FFFF", "#FF00FF"] # GRBYCM
 ICON_DISPLAY_MAP = {'key': '🔑'}
 CONFIG_FILE = "gui_config.json"
 
+# --- Window Geometry Helpers (inspired by your provided example) ---
+_GEOM_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
+
+def _parse_geometry(geom: str):
+    m = _GEOM_RE.match(geom.strip())
+    if not m:
+        return None
+    w, h, x, y = map(int, m.groups())
+    return w, h, x, y
+
+def _virtual_screen_rect_fallback(root: tk.Tk):
+    # Primary screen only (Tk’s view). Better than nothing.
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+def _virtual_screen_rect_windows(root: tk.Tk):
+    # Full “virtual desktop” (multi-monitor) on Windows.
+    if ctypes is None:
+        return _virtual_screen_rect_fallback(root)
+    try:
+        user32 = ctypes.windll.user32
+        SM_XVIRTUALSCREEN = 76
+        SM_YVIRTUALSCREEN = 77
+        SM_CXVIRTUALSCREEN = 78
+        SM_CYVIRTUALSCREEN = 79
+        vx = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+        vy = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+        vw = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+        vh = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+        if vw <= 0 or vh <= 0:
+            return _virtual_screen_rect_fallback(root)
+        return vx, vy, vw, vh
+    except Exception:
+        return _virtual_screen_rect_fallback(root)
+
+def _clamp_geometry_to_screen(root: tk.Tk, geom: str, min_visible=60) -> str:
+    parsed = _parse_geometry(geom)
+    if not parsed:
+        return geom
+
+    w, h, x, y = parsed
+    try:
+        is_win32 = root.tk.call("tk", "windowingsystem") == "win32"
+    except tk.TclError:
+        is_win32 = False
+
+    vx, vy, vw, vh = _virtual_screen_rect_windows(root) if is_win32 else _virtual_screen_rect_fallback(root)
+
+    # Keep at least a bit of the window visible even if monitors changed
+    max_x = vx + vw - min_visible
+    max_y = vy + vh - min_visible
+    min_x = vx - (w - min_visible)
+    min_y = vy - (h - min_visible)
+
+    x = max(min_x, min(x, max_x))
+    y = max(min_y, min(y, max_y))
+
+    return f"{w}x{h}+{x}+{y}"
+
 class GameGUI:
-    def __init__(self, root, map_file=None, verbose=False):
+    def __init__(self, root, map_file=None, verbose=False, use_last_session=False):
         self.root = root
         self.root.title("Talesworth Adventure (Python Engine)")
         
-        # Load and apply saved window geometry
-        self._load_window_geometry()
-        self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
+        # --- Window Placement ---
+        self.config = self._load_config()
+        self._setup_window_placement()
 
         # Initialize Engine
         map_data = None
@@ -66,6 +133,22 @@ class GameGUI:
                 except Exception as e:
                     print(f"Error loading level from file '{map_file}': {e}")
         
+        self.current_level_identifier = map_file # For saving session
+
+        if use_last_session:
+            print("Attempting to load last session...")
+            last_level = self.config.get("last_level_identifier")
+            if last_level:
+                # Use the same logic as if it were a map_file argument
+                # This re-uses the logic above to load original or file-based levels
+                self.map_file = last_level
+                self.current_level_identifier = last_level
+                # Re-run the map loading logic with the identifier from the config
+                # This is a bit of a re-run, but it centralizes the loading logic
+                self.__init__(root, map_file=last_level, verbose=verbose)
+                self._apply_last_placements()
+                return # Stop further initialization as we've re-initialized
+        
         if not map_data:
             print("Loading default level instead.")
             map_data = load_default_level()
@@ -74,6 +157,8 @@ class GameGUI:
         self.play_speed = 10.0
         self.placement_mode = None
         self.map_file = map_file
+        self.current_level_identifier = map_file
+        self.current_level_name = "Unknown Level" # New: To store the display name
         self.images = {}
         self.mouse_icon_id = None 
         # ID for the erase cross icon
@@ -87,11 +172,64 @@ class GameGUI:
         self.solver_running = False
         self.solver_instance = None
         self.level_selection_window_open = False
+        self._set_current_level_name() # Set initial name
         
         self._load_assets()
         self._setup_ui()
+        self._update_level_stats_display()
         self._refresh_gui_state()
+
+        # Apply last placements if they exist in config (for non --last startup)
+        if not use_last_session and self.config.get("last_level_identifier") == self.current_level_identifier:
+             self._apply_last_placements()
+
         self.draw_map()
+
+    def _set_current_level_name(self):
+        """Determines and sets the display name for the current level."""
+        if not self.current_level_identifier:
+            self.current_level_name = "Default Level"
+            return
+
+        match = re.match(r"original-level-(\d+)", self.current_level_identifier)
+        if match:
+            try:
+                level_num = int(match.group(1))
+                level_index = level_num - 1
+                if 0 <= level_index < len(ORIGINAL_LEVELS):
+                    level_name = self._get_original_level_names()[level_index]
+                    self.current_level_name = f"{level_num}: {level_name}"
+                    return
+            except (ValueError, IndexError):
+                pass # Fallback below
+        self.current_level_name = os.path.basename(self.current_level_identifier)
+
+    def _apply_last_placements(self):
+        last_placements = self.config.get("last_placements", [])
+        if last_placements:
+            print("GUI: Applying saved tool placements...")
+            success = self.engine.set_placements_from_list(last_placements)
+            if not success:
+                print("GUI: Warning: Some saved placements were invalid for this level and were not loaded.")
+                self.status_label.config(text="Last placement reload failed.")
+            else:
+                print("GUI: Saved placements successfully loaded.")
+            self._refresh_gui_state() # Refresh UI regardless to show what was placed
+            self.draw_map()
+
+    def _setup_window_placement(self):
+        """Initializes variables and bindings for robust window placement saving."""
+        self._last_normal_geom = None
+        self._save_after_id = None
+
+        # Restore first
+        self._load_window_geometry()
+
+        # Then set up bindings to track future changes
+        self.root.bind("<Configure>", self._on_configure, add=True)
+        self.root.bind("<Map>", self._schedule_save, add=True)
+        self.root.bind("<Unmap>", self._schedule_save, add=True)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
 
     def _load_assets(self):
         # Load Questy Images
@@ -337,15 +475,35 @@ class GameGUI:
         self.speed_label = tk.Label(self.speed_frame, text=f"x{self.play_speed:.1f}", bg="#D2B48C", font=("Arial", 10))
         self.speed_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
+        # --- Level Name Display ---
+        self.level_name_label = tk.Label(
+            self.left_frame, text=self.current_level_name, bg="#D2B48C", fg="black",
+            font=("Arial", 10, "bold"), justify=tk.LEFT, anchor='sw', wraplength=130
+        )
+
+        # --- Level Stats Display ---
+        self.stats_label = tk.Label(
+            self.left_frame, text="", bg="#F5F5DC", fg="black",
+            font=("Arial", 10, "bold"), justify=tk.LEFT, anchor='sw',
+            wraplength=130 # Match status_label for consistent wrapping
+        )
+        # Bind click event to copy stats to clipboard
+        self.stats_label.bind("<Button-1>", self.copy_stats_to_clipboard)
+
         # Status Label
         # This label is packed from the bottom, allowing it to expand upwards.
         # The widgets above it are packed from the top, creating a natural boundary.
+        # Pack this one FIRST so it's at the very bottom.
         self.status_label = tk.Label(
             self.left_frame, text=self.engine.status_message, bg="#D2B48C",
             font=("Arial", 10, "bold"), justify=tk.LEFT, anchor='sw',
             wraplength=130 # 150 (frame width) - 20 (padx)
         )
-        self.status_label.pack(side=tk.BOTTOM, pady=20, padx=10, fill=tk.X)
+        self.status_label.pack(side=tk.BOTTOM, pady=(0, 20), padx=10, fill=tk.X)
+
+        # Pack the stats label SECOND so it appears above the status label.
+        self.stats_label.pack(side=tk.BOTTOM, pady=(5, 0), padx=10, fill=tk.X)
+        self.level_name_label.pack(side=tk.BOTTOM, pady=(10, 0), padx=10, fill=tk.X)
 
         # Main Canvas
         self.canvas = tk.Canvas(self.root, width=700, height=650, bg="#ADD8E6")
@@ -357,41 +515,139 @@ class GameGUI:
         # Add F6 binding to show original levels menu
         self.root.bind("<F6>", self.show_original_levels_menu)
         self.root.bind("<F7>", self.toggle_genetic_solver)
+        # Add Page Up/Down bindings for level navigation
+        self.root.bind("<Prior>", self.load_adjacent_original_level) # Page Up
+        self.root.bind("<Next>", self.load_adjacent_original_level)  # Page Down
 
-    def _load_window_geometry(self):
-        """Loads window geometry from the config file and applies it."""
+    def _format_stats_text(self, stats) -> str:
+        """Formats the LevelStats object into a display string, handling pluralization."""
+        s = stats
+        map_data = self.engine.map_data
+
+        def p(count, singular, plural=None):
+            """Helper for pluralization. e.g., p(1, 'ogre') -> '1 ogre'"""
+            if plural is None:
+                plural = singular + 's'
+            return f"{count} {singular if count == 1 else plural}"
+
+        lines = [
+            "--- Level Stats ---",
+            f"Walkable: {s.walkable_tiles}",
+            f"Placeable: {s.placeable_tiles}",
+            f"Ambiguous Turns: {p(s.arrow_tiles, 'turn')}",
+            f"Pits: {p(s.pits, 'pit')}",
+            f"Boulders: {p(s.boulders, 'boulder')}",
+            f"Gem: {'Yes' if s.gems > 0 else 'No'}",
+            f"Traps: {p(s.shooters, 'shooter')}, {p(s.plates, 'plate')}",
+            f"Mechanisms: {p(s.doors, 'door')}, {p(s.levers, 'lever')}",
+            "--- Starting Resources ---",
+            f"Loot: {p(map_data.initial_loot, 'bag', 'bags')}",
+            f"Gates: {p(map_data.initial_gates, 'gate')}",
+        ]
+        # Insert ogre stats after Boulders (index 5)
+        insert_pos = 6
+        # Add Ogre/Axe stats only if they exist
+        if s.red_ogres > 0 or s.red_axes > 0:
+            lines.insert(insert_pos, f"Red Ogres: {s.red_ogres}, Axes: {s.red_axes}")
+        if s.green_ogres > 0 or s.green_axes > 0:
+            lines.insert(insert_pos, f"Green Ogres: {s.green_ogres}, Axes: {s.green_axes}")
+
+        return "\n".join(lines)
+
+    def _update_level_stats_display(self):
+        """Gets formatted stats from the engine and updates the stats label."""
+        # Get the raw stats data from the engine
+        stats_data = self.engine.map_data.get_stats()
+        # Format the data into a string within the GUI
+        stats_text = self._format_stats_text(stats_data)
+        self.stats_label.config(text=stats_text)
+        self.level_name_label.config(text=self.current_level_name)
+    # --- Window Placement Logic ---
+
+    def _load_config(self):
+        """Loads the entire config file into a dictionary."""
         if os.path.exists(CONFIG_FILE):
             try:
                 with open(CONFIG_FILE, 'r') as f:
-                    config = json.load(f)
-                geometry = config.get('geometry')
-                window_state = config.get('window_state')
-                if geometry:
-                    self.root.geometry(geometry)
-                if window_state == 'zoomed':
-                    # Apply 'zoomed' state after setting geometry
-                    self.root.state('zoomed')
-                    return
+                    return json.load(f)
             except (json.JSONDecodeError, KeyError) as e:
                 print(f"GUI: Could not read config file '{CONFIG_FILE}'. Using defaults. Error: {e}")
-        
-        # Fallback to default if no config or config is invalid
-        self.root.geometry("900x650")
-        # Ensure default state is normal
-        self.root.state('normal')
+        return {}
 
-    def _save_window_geometry(self):
-        """Saves the current window geometry to the config file."""
-        config = {
-            'geometry': self.root.geometry(),
-            'window_state': self.root.state()
-        }
+    def _load_window_geometry(self):
+        """Applies window geometry from the loaded config."""
+        normal_geom = self.config.get("normal_geometry")
+        state = self.config.get("state", "normal")
+
+        if normal_geom:
+            clamped_geom = _clamp_geometry_to_screen(self.root, normal_geom)
+            self.root.geometry(clamped_geom)
+            self._last_normal_geom = clamped_geom
+        else:
+            self.root.geometry("900x650")
+
+        if state == "zoomed":
+            self.root.after_idle(lambda: self.root.state("zoomed"))
+
+    def _on_configure(self, event):
+        if event.widget is not self.root:
+            return
+
+        try:
+            state = self.root.state()
+            if state == "normal":
+                w, h = self.root.winfo_width(), self.root.winfo_height()
+                x, y = self.root.winfo_x(), self.root.winfo_y()
+                if w >= 120 and h >= 120: # Filter out transient sizes
+                    self._last_normal_geom = f"{w}x{h}+{x}+{y}"
+        except tk.TclError:
+            return # Window may be destroyed
+
+        self._schedule_save()
+
+    def _schedule_save(self, event=None):
+        if self._save_after_id is not None:
+            self.root.after_cancel(self._save_after_id)
+        self._save_after_id = self.root.after(250, self._save_now) # Debounce
+
+    def _save_now(self):
+        self._save_after_id = None
+        try:
+            self.root.update_idletasks()
+            state = self.root.state()
+        except tk.TclError:
+            return # Window destroyed
+
+        # Update state in our self.config object
+        self.config["state"] = "normal" if state == "iconic" else state
+        if self._last_normal_geom:
+            self.config["normal_geometry"] = _clamp_geometry_to_screen(self.root, self._last_normal_geom)
+
+        # --- New: Save Last Level and Placements ---
+        if self.current_level_identifier:
+            self.config["last_level_identifier"] = self.current_level_identifier
+        
+        placements = []
+        for (r, c), item_type in self.engine.placed_items.items():
+            placements.append({'r': r, 'c': c, 'type': item_type})
+        self.config["last_placements"] = placements
+
+        # Write the entire updated config object to the file
+        data = self.config
         with open(CONFIG_FILE, 'w') as f:
-            json.dump(config, f, indent=4)
+            json.dump(data, f, indent=4)
 
     def _on_closing(self):
-        self._save_window_geometry()
+        self._save_now()
         self.root.destroy()
+
+    def copy_stats_to_clipboard(self, event=None):
+        """Copies the content of the stats label to the clipboard."""
+        stats_text = self.stats_label.cget("text")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(stats_text)
+        self.status_label.config(text="Stats copied to clipboard!")
+
     # --- Interaction Methods ---
 
     def set_placement_mode(self, mode):
@@ -881,6 +1137,8 @@ class GameGUI:
         try:
             new_map_data = load_level_from_file(self.map_file, verbose=self.engine.verbose)
             self.engine = GameEngine(new_map_data, verbose=self.engine.verbose)
+            self.current_level_identifier = self.map_file
+            self._set_current_level_name()
 
             # Re-apply user placements
             for (r, c), item_type in saved_placements:
@@ -890,6 +1148,7 @@ class GameGUI:
                     self.engine.place_gate(r, c)
 
             self._refresh_gui_state()
+            self._update_level_stats_display()
             self.draw_map()
             self.status_label.config(text="Level Reloaded")
         except Exception as e:
@@ -897,6 +1156,136 @@ class GameGUI:
             self.status_label.config(text="Reload Failed!")
 
     def show_original_levels_menu(self, event=None):
+        """Creates and displays a Toplevel window to select an original level."""
+        if self.engine.state == GameState.RUNNING:
+            if self.engine.verbose: print("GUI: Cannot open level select while simulation is running.") # Prevent opening during simulation
+            return
+
+        # New: If the window is already open, bring it to the front and do nothing else.
+        if self.level_selection_window_open:
+            # This assumes the window object is stored, but a simple flag is safer.
+            return
+        self.level_selection_window_open = True
+
+        level_window = tk.Toplevel(self.root)
+        level_window.title("Select Original Level")
+
+        root_x = self.root.winfo_x()
+        root_y = self.root.winfo_y()
+        root_w = self.root.winfo_width()
+        root_h = self.root.winfo_height()
+
+        # --- New: Corrected Dynamic Sizing and Centering Logic ---
+        win_w = 300  # Keep a fixed width
+
+        # 1. Create and populate the widgets first.
+        listbox = tk.Listbox(level_window, selectmode=tk.SINGLE)
+        level_names = self._get_original_level_names()
+        for i, name in enumerate(level_names):
+            listbox.insert(tk.END, f"{i+1:02d}: {name}")
+
+        # --- This is the key change: Explicitly set the listbox height ---
+        listbox.config(height=len(level_names))
+
+        load_button = tk.Button(level_window, text="Load Selected Level")
+
+        # 2. Pack the widgets so Tkinter can calculate their sizes.
+        listbox.pack(padx=10, pady=(10, 0), fill=tk.BOTH, expand=True)
+        load_button.pack(pady=5, padx=10)
+
+        # 3. Force an update to get the true required height of the packed widgets.
+        level_window.update_idletasks()
+        required_h = level_window.winfo_reqheight() + 30 # Add a margin for the title bar
+
+        # 5. Constrain the calculated height to be no taller than the monitor.
+        screen_h = level_window.winfo_screenheight()
+        win_h = min(required_h, screen_h - 50)
+
+        def on_load():
+            selection = listbox.curselection()
+            if not selection:
+                return
+            selected_index = selection[0]
+            self._load_original_level_by_index(selected_index)
+            level_window.destroy()
+            self.level_selection_window_open = False # Reset flag
+
+        def on_window_close():
+            """Custom close handler to reset the flag."""
+            self.level_selection_window_open = False
+            level_window.destroy()
+
+        # 6. Set the command and bindings now that everything is placed.
+        load_button.config(command=on_load)
+        listbox.bind("<Double-1>", lambda e: on_load())
+
+        # 7. Calculate final position and set the geometry.
+        level_window.protocol("WM_DELETE_WINDOW", on_window_close) # Handle closing via 'X' button
+
+        pos_x = root_x + (root_w // 2) - (win_w // 2)
+        pos_y = root_y + (root_h // 2) - (win_h // 2)
+        level_window.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        level_window.transient(self.root) # Keep it on top of the main window
+        level_window.grab_set() # Make the window modal
+
+    def _get_original_level_names(self):
+        """Extracts and returns a list of names from the original level data."""
+        level_names = []
+        for level_string in ORIGINAL_LEVELS:
+            raw_name = level_string[0:40]
+            map_name = raw_name.replace('~', '').replace('`', ' ').strip()
+            level_names.append(map_name)
+        return level_names
+
+    def _load_original_level_by_index(self, index: int):
+        """Loads an original level given its 0-based index."""
+        if not (0 <= index < len(ORIGINAL_LEVELS)):
+            return
+
+        level_string = ORIGINAL_LEVELS[index]
+        level_names = self._get_original_level_names()
+        if self.engine.verbose: print(f"GUI: Loading original level '{level_names[index]}'")
+        
+        new_map_data = load_as3_level(level_string)
+        self.engine = GameEngine(new_map_data, verbose=self.engine.verbose)
+        self.current_level_identifier = f"original-level-{index + 1}"
+        self._set_current_level_name()
+        
+        self._update_level_stats_display()
+        self.clear_tools() # Resets UI and redraws map
+        self.status_label.config(text=f"Loaded: {level_names[index]}")
+
+    def load_adjacent_original_level(self, event):
+        """Handles PageUp/PageDown to navigate between original levels."""
+        if self.engine.state == GameState.RUNNING:
+            return
+
+        # Check if the current level is an original one
+        if not self.current_level_identifier or not self.current_level_identifier.startswith("original-level-"):
+            return
+
+        match = re.match(r"original-level-(\d+)", self.current_level_identifier)
+        if not match:
+            return
+        
+        current_level_num = int(match.group(1)) # This is 1-based
+        num_levels = len(ORIGINAL_LEVELS)
+        
+        if event.keysym == 'Prior': # Page Up
+            next_level_num = current_level_num - 1
+            if next_level_num < 1:
+                next_level_num = num_levels # Wrap to the last level
+        elif event.keysym == 'Next': # Page Down
+            next_level_num = current_level_num + 1
+            if next_level_num > num_levels:
+                next_level_num = 1 # Wrap to the first level
+        else:
+            return
+
+        # Load the new level (index is 0-based)
+        self._load_original_level_by_index(next_level_num - 1)
+
+    def show_original_levels_menu_old(self, event=None):
         """Creates and displays a Toplevel window to select an original level."""
         if self.engine.state == GameState.RUNNING:
             if self.engine.verbose: print("GUI: Cannot open level select while simulation is running.") # Prevent opening during simulation
@@ -950,15 +1339,7 @@ class GameGUI:
             if not selection:
                 return
             selected_index = selection[0]
-            level_string = ORIGINAL_LEVELS[selected_index]
-            if self.engine.verbose: print(f"GUI: Loading original level '{level_names[selected_index]}'")
-            new_map_data = load_as3_level(level_string)
-            self.engine = GameEngine(new_map_data, verbose=self.engine.verbose)
-            self.map_file = None # It's not from a file on disk
-            self.clear_tools() # Resets UI and redraws map
-            self.status_label.config(text=f"Loaded: {level_names[selected_index]}")
-            level_window.destroy()
-            self.level_selection_window_open = False # Reset flag
+            self._load_original_level_by_index(selected_index)
 
         def on_window_close():
             """Custom close handler to reset the flag."""
@@ -1231,15 +1612,44 @@ class GameGUI:
         l2 = self.canvas.create_line(x0 + inset, y0 + TILE_SIZE - inset, x0 + TILE_SIZE - inset, y0 + inset, fill="red", width=4)
         self.erase_icon_id = (l1, l2)
 
+def setup_signal_handlers(app_instance):
+    """
+    Sets up signal handlers to catch termination signals (like from an IDE)
+    and trigger the application's save logic.
+    """
+    def graceful_exit_handler(signum, frame):
+        print(f"GUI: Caught signal {signum}, attempting to save state...")
+        if app_instance:
+            app_instance._save_now()
+        sys.exit(0)
+
+    # SIGTERM is the standard signal for termination (e.g., from `kill` or IDE stop buttons)
+    signal.signal(signal.SIGTERM, graceful_exit_handler)
+    # SIGINT is for Ctrl+C in the console
+    signal.signal(signal.SIGINT, graceful_exit_handler)
+
 def main():
     """Main function to set up and run the GUI."""
     root = tk.Tk()
-
+    
     verbose = "--verbose" in sys.argv
-    args = [arg for arg in sys.argv[1:] if arg != "--verbose"]
-    map_file = args[0] if args else None
+    use_last = "--last" in sys.argv
 
-    app = GameGUI(root, map_file=map_file, verbose=verbose)
+    # Filter out flags to find positional arguments
+    args = [arg for arg in sys.argv[1:] if arg not in ("--verbose", "--last")]
+    
+    map_file = None
+    if use_last:
+        if args: # If --last is used, no other file/level args should be present
+            print("Error: --last argument cannot be used with a map file or original level identifier.")
+            sys.exit(1)
+    else:
+        map_file = args[0] if args else None
+
+    app = GameGUI(root, map_file=map_file, verbose=verbose, use_last_session=use_last)
+
+    # Set up handlers to save state on abrupt termination
+    setup_signal_handlers(app)
     root.mainloop()
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 import copy
 import re
+import sys
+import argparse
 from original_levels import ORIGINAL_LEVELS
 
 class GridTileData:
@@ -34,6 +36,24 @@ class GridTileData:
         if direction in valid_dirs:
             self.arrow_tile = direction
 
+class LevelStats:
+    """A simple data class to hold computed level statistics."""
+    def __init__(self):
+        self.walkable_tiles = 0
+        self.pits = 0
+        self.arrow_tiles = 0
+        self.gems = 0
+        self.boulders = 0
+        self.shooters = 0
+        self.plates = 0
+        self.doors = 0
+        self.levers = 0
+        self.green_ogres = 0
+        self.green_axes = 0
+        self.red_ogres = 0
+        self.red_axes = 0
+        self.placeable_tiles = 0
+
 class MapData:
     def __init__(self, rows: int, cols: int):
         self.rows = rows
@@ -66,6 +86,9 @@ class MapData:
         # Gem locations
         self.gems: set[tuple[int, int]] = set()
 
+        # Level statistics
+        self.stats = LevelStats()
+
     def get_tile(self, row: int, col: int) -> GridTileData | None:
         if 0 <= row < self.rows and 0 <= col < self.cols:
             return self.grid_data[row][col]
@@ -87,6 +110,10 @@ class MapData:
 
     def set_key_tile(self, row: int, col: int):
         self.key_tile = (row, col)
+
+    def get_stats(self) -> LevelStats:
+        """Returns the raw LevelStats data object."""
+        return self.stats
 
 def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     with open(filename, 'r', encoding='utf-8') as f:
@@ -117,11 +144,21 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     match = re.match(r"^\$\s*(\d+)\s*→\s*(\d+)", all_lines[first_map_line_index - 1].strip())
     initial_loot = int(match.group(1))
     initial_gates = int(match.group(2))
-    raw_lines = [line for line in all_lines[first_map_line_index:] if line.strip()]
+
+    # Collect map lines, stopping at the first comment or end of file.
+    map_lines = []
+    for line in all_lines[first_map_line_index:]:
+        stripped_line = line.strip()
+        if stripped_line.startswith('#'): # Stop if we hit the stats/comments section
+            break
+        # We only consider non-empty lines as part of the map grid
+        if stripped_line:
+            map_lines.append(line)
+
     # TYPE_CHARS_FOR_SLOTTING defines the characters that mark the beginning of a new tile slot. It must include 'Z' for the new arrow tile syntax.
     TYPE_CHARS_FOR_SLOTTING = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'P', 'H', 'T', 'A', 'D', 'E', '*', 'B', '→', 'Z', 'Y'}
     parsed_slots = []
-    for line in raw_lines:
+    for line in map_lines:
         slots = []
         cur = ""
         for char in line:
@@ -145,6 +182,19 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     map_data.initial_loot = initial_loot
     map_data.initial_gates = initial_gates
     
+    # --- Pre-computation for placeable tile check ---
+    # Gather all special tile locations that block placement.
+    boulder_starts = set()
+    for r_b, c_b, _ in map_data.boulders:
+        boulder_starts.add((r_b, c_b))
+
+    restricted_types = {
+        'start', 'finish', 'plate', 'gate', 'lever_door', 'lever', 'one_way_gate',
+        'shooter', 'pit', 'ogre', 'axe', 'gem'
+    }
+
+    # ---
+
     start_pos: tuple[int, int] | None = None
     finish_pos: tuple[int, int] | None = None
     gate_pos: tuple[int, int] | None = None
@@ -172,6 +222,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
                 tile.blocked = True # OWGs loaded from map files start closed
             elif t_char == 'Z': # Arrow Tile
                 tile_type = 'walkable' # Arrow tiles are always walkable
+                map_data.stats.arrow_tiles += 1
                 dir_map = {'n': 'up', 's': 'down', 'e': 'right', 'w': 'left'} # Map char to direction string
                 direction = dir_map.get(id_char, None)
                 if direction:
@@ -179,8 +230,14 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
 
             tile.tile_type = tile_type
 
+            if tile.tile_type == 'walkable':
+                map_data.stats.walkable_tiles += 1
+            if tile.tile_type == 'pit':
+                map_data.stats.pits += 1
+
             if tile.tile_type == 'gem':
                 map_data.gems.add((r, c))
+                map_data.stats.gems += 1
             
             if t_char == 'S':
                 if start_pos: raise ValueError(f"Multiple start tiles ('S') found. Only one is allowed. Found at {start_pos} and ({r},{c}).")
@@ -207,12 +264,23 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
                 key_pos = (r, c)
             elif t_char == 'Z': # New: Arrow Tile
                 dir_map = {'n': 'up', 's': 'down', 'e': 'right', 'w': 'left'}
+                map_data.stats.arrow_tiles += 1
                 direction = dir_map.get(id_char, None)
                 if direction:
                     tile.set_arrow_tile(direction)
                 else:
                     raise ValueError(f"Invalid direction '{id_char}' for arrow tile at ({r},{c}). Expected 'n', 's', 'e', or 'w'.")
             if id_char != ' ' and t_char != 'B': # Exclude boulder direction char
+                # --- Placeable Tile Check ---
+                is_placeable = True
+                if tile.tile_type not in ('walkable', 'arrow'): is_placeable = False
+                if (r, c) == start_pos: is_placeable = False
+                if (r, c) == finish_pos: is_placeable = False
+                if (r, c) == key_pos: is_placeable = False
+                if (r, c) in boulder_starts: is_placeable = False
+                if t_char in restricted_types: is_placeable = False
+                if is_placeable: map_data.stats.placeable_tiles += 1
+                # ---
                 try:
                     gid = int(id_char)
                     tile.group_id = gid
@@ -271,6 +339,17 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
     map_data.set_start_tile(start_pos[0], start_pos[1], map_data.start_direction)
     map_data.set_gate_tile(*gate_pos)
     map_data.set_key_tile(*key_pos)
+
+    # Finalize stats that are counted via lists/dicts
+    map_data.stats.boulders = len(map_data.boulders)
+    map_data.stats.shooters = sum(len(v) for v in map_data.shooters.values())
+    map_data.stats.plates = sum(len(v) for v in map_data.plates.values())
+    map_data.stats.doors = sum(len(v) for v in map_data.lever_doors.values())
+    map_data.stats.levers = sum(len(v) for v in map_data.levers.values())
+    map_data.stats.green_ogres = len(map_data.ogres.get(0, []))
+    map_data.stats.red_ogres = len(map_data.ogres.get(1, []))
+    map_data.stats.green_axes = len(map_data.axes.get(0, []))
+    map_data.stats.red_axes = len(map_data.axes.get(1, []))
 
     # Determine the side for the finish tile
     f_r, f_c = finish_pos
@@ -361,6 +440,7 @@ def load_as3_level(level_string: str) -> MapData:
                 tile.tile_type = 'unwalkable' # Walls, Bars, etc.
             else:
                 tile.tile_type = 'walkable'   # Standard floors
+                map_data.stats.walkable_tiles += 1
 
         # --- Arrow Parsing ---
         # FIX 2: Capture Arrow Priorities
@@ -368,6 +448,7 @@ def load_as3_level(level_string: str) -> MapData:
         if arrow_id > 0: # 50, 51, 52
             as3_dir_map = {0: 'up', 1: 'right', 2: 'down', 3: 'left'}
             tile.set_arrow_tile(as3_dir_map.get(arrow_dir, 'up'))
+            map_data.stats.arrow_tiles += 1
 
         # --- Icon Parsing ---
         if icon_id > 0:
@@ -396,6 +477,7 @@ def load_as3_level(level_string: str) -> MapData:
             # PIT
             elif icon_id == 164:
                 tile.tile_type = 'pit'
+                map_data.stats.pits += 1
             
             # LEVER (E)
             elif icon_id == 162:
@@ -453,6 +535,7 @@ def load_as3_level(level_string: str) -> MapData:
                 map_data.shooters[group_idx].append((c_y, c_x))
             elif 130 <= icon_id <= 139: # Gems
                 tile.tile_type = 'gem'
+                map_data.stats.gems += 1
                 map_data.gems.add((c_y, c_x))
             elif icon_id == 147: # Treasure Chest
                 pass 
@@ -471,4 +554,172 @@ def load_as3_level(level_string: str) -> MapData:
                 initial_direction = as3_dir_map.get(anim_dir, 'right')
                 map_data.boulders.append((c_y, c_x, initial_direction))
 
+    # --- Post-loop calculation for placeable tiles in AS3 levels ---
+    boulder_starts = {(r, c) for r, c, _ in map_data.boulders}
+    for r in range(rows):
+        for c in range(cols):
+            tile = map_data.get_tile(r, c)
+            # A tile is placeable if it's a simple walkable floor or an arrow tile,
+            # and not occupied by any special game element.
+            if tile.tile_type in ('walkable', 'arrow'):
+                is_special_tile = (r, c) == map_data.start_tile or \
+                                  (r, c) == map_data.next_map_tile or \
+                                  (r, c) == map_data.key_tile or \
+                                  (r, c) == map_data.gate_tile or \
+                                  (r, c) in boulder_starts
+                if not is_special_tile:
+                    map_data.stats.placeable_tiles += 1
+
+    # Finalize stats that are counted via lists/dicts
+    map_data.stats.boulders = len(map_data.boulders)
+    map_data.stats.shooters = sum(len(v) for v in map_data.shooters.values())
+    map_data.stats.plates = sum(len(v) for v in map_data.plates.values())
+    map_data.stats.doors = sum(len(v) for v in map_data.lever_doors.values())
+    map_data.stats.levers = sum(len(v) for v in map_data.levers.values())
+    map_data.stats.green_ogres = len(map_data.ogres.get(0, []))
+    map_data.stats.red_ogres = len(map_data.ogres.get(1, []))
+    map_data.stats.green_axes = len(map_data.axes.get(0, []))
+    map_data.stats.red_axes = len(map_data.axes.get(1, []))
     return map_data
+
+def save_level_to_file(map_data: MapData, filename: str):
+    """Saves a MapData object to a text file in the custom level format."""
+    
+    def convert_tile_to_text(tile: GridTileData, r: int, c: int) -> str:
+        """Converts a single tile's data to its 4-character string representation."""
+        t_char = ' '
+        id_char = ' '
+        f_char = ' '
+
+        # Handle special tiles first (these override the base tile type)
+        if (r, c) == map_data.start_tile:
+            t_char = 'S'
+            dir_map_rev = {'up': 'n', 'right': 'e', 'down': 's', 'left': 'w'}
+            id_char = dir_map_rev.get(map_data.start_direction, 'e')
+        elif (r, c) == map_data.next_map_tile:
+            t_char = 'F'
+        elif (r, c) == map_data.gate_tile:
+            t_char = 'G'
+        elif (r, c) == map_data.key_tile:
+            t_char = 'K'
+        elif any(b[0] == r and b[1] == c for b in map_data.boulders):
+            t_char = 'B'
+            boulder_info = next(b for b in map_data.boulders if b[0] == r and b[1] == c)
+            dir_map_rev = {'up': 'n', 'right': 'e', 'down': 's', 'left': 'w'}
+            id_char = dir_map_rev.get(boulder_info[2], 'e')
+        else:
+            # Handle regular tiles
+            tile_type = tile.tile_type
+            if tile.arrow_tile:
+                t_char = 'Z'
+                dir_map_rev = {'up': 'n', 'right': 'e', 'down': 's', 'left': 'w'}
+                id_char = dir_map_rev.get(tile.arrow_tile, 'n')
+            elif tile_type == 'unwalkable': t_char = 'X'
+            elif tile_type == 'walkable': t_char = '.'
+            elif tile_type == 'gate': t_char = 'G'
+            elif tile_type == 'lever_door': t_char = 'D'
+            elif tile_type == 'ogre': t_char = 'T'
+            elif tile_type == 'axe': t_char = 'A'
+            elif tile_type == 'lever': t_char = 'E'
+            elif tile_type == 'plate': t_char = 'P'
+            elif tile_type == 'shooter': t_char = 'H'
+            elif tile_type == 'pit': t_char = '*'
+            elif tile_type == 'gem': t_char = 'Y'
+            elif tile_type == 'one_way_gate': t_char = '→'
+
+        # Add Group ID if applicable
+        if tile.group_id is not None and t_char not in ('S', 'B', 'Z'):
+            id_char = str(tile.group_id)
+
+        # Add Firing Side for Shooters
+        if t_char == 'H' and tile.firing_side:
+            side_map_rev = {'up': 'n', 'right': 'e', 'down': 's', 'left': 'w'}
+            f_char = side_map_rev.get(tile.firing_side, ' ')
+
+        # Combine and pad to 4 characters
+        return (t_char + id_char + f_char + "   ")[:4]
+
+    with open(filename, 'w', encoding='utf-8') as f:
+        # Write header
+        f.write(f"$ {map_data.initial_loot} → {map_data.initial_gates}\n")
+        f.write("\n")
+
+        # Write grid
+        for r in range(map_data.rows):
+            line_parts = []
+            for c in range(map_data.cols):
+                tile = map_data.get_tile(r, c)
+                line_parts.append(convert_tile_to_text(tile, r, c))
+            # Write the line, removing trailing whitespace for cleaner files
+            f.write("".join(line_parts).rstrip() + "\n")
+
+        # --- Add Formatted Level Stats as Comments ---
+        f.write("\n")
+        s = map_data.stats
+
+        def p(count, singular, plural=None):
+            if plural is None: plural = singular + 's'
+            return f"{count} {singular if count == 1 else plural}"
+
+        lines = [
+            "# --- Level Stats ---",
+            f"# Walkable: {s.walkable_tiles}",
+            f"# Placeable: {s.placeable_tiles}",
+            f"# Ambiguous Turns: {p(s.arrow_tiles, 'turn')}",
+            f"# Pits: {p(s.pits, 'pit')}",
+            f"# Boulders: {p(s.boulders, 'boulder')}",
+            f"# Gem: {'Yes' if s.gems > 0 else 'No'}",
+            f"# Traps: {p(s.shooters, 'shooter')}, {p(s.plates, 'plate')}",
+            f"# Mechanisms: {p(s.doors, 'door')}, {p(s.levers, 'lever')}",
+            f"# Green Ogres: {s.green_ogres}, Axes: {s.green_axes}",
+            f"# Red Ogres: {s.red_ogres}, Axes: {s.red_axes}",
+            "# --- Starting Resources ---",
+            f"# Loot: {p(map_data.initial_loot, 'bag', 'bags')}",
+            f"# Gates: {p(map_data.initial_gates, 'gate')}",
+        ]
+        f.write("\n".join(lines) + "\n")
+
+def main():
+    """Main function to handle command-line arguments for level conversion."""
+    parser = argparse.ArgumentParser(
+        description="A utility to convert original Talesworth levels to the text file format."
+    )
+    parser.add_argument(
+        "--convert",
+        metavar="N",
+        type=int,
+        help="The original level number (1-based) to convert and save as a file."
+    )
+    args = parser.parse_args()
+
+    if args.convert:
+        level_num = args.convert
+        if not (1 <= level_num <= len(ORIGINAL_LEVELS)):
+            print(f"Error: Level number {level_num} is out of range. Please choose a number between 1 and {len(ORIGINAL_LEVELS)}.")
+            sys.exit(1)
+
+        try:
+            # Load the level
+            level_string = ORIGINAL_LEVELS[level_num - 1]
+            map_data = load_as3_level(level_string)
+
+            # Create a safe filename from the level title
+            raw_name = level_string[0:40]
+            map_name = raw_name.replace('~', '').replace('`', ' ').strip()
+            
+            # Sanitize filename
+            safe_name = re.sub(r'[^\w\s-]', '', map_name).strip().replace(' ', '_')
+            filename = f"{level_num}_{safe_name}"
+
+            # Save the level
+            save_level_to_file(map_data, filename)
+            print(f"Successfully converted level {level_num} ('{map_name}') to '{filename}'.")
+
+        except Exception as e:
+            print(f"An error occurred during conversion of level {level_num}: {e}")
+            sys.exit(1)
+    else:
+        parser.print_help()
+
+if __name__ == "__main__":
+    main()

@@ -175,6 +175,33 @@ class GameEngine:
         
         return True
 
+    def set_placements_from_list(self, placements: list[dict]) -> bool:
+        """
+        Clears existing placements and applies a new set from a list of dicts.
+        Used for loading a saved state.
+        Returns False if any placement is invalid.
+        """
+        if self.state != GameState.EDITING:
+            return False
+
+        self.clear_placements(silent=True)
+        all_successful = True
+
+        for item in placements:
+            r, c, item_type = item.get('r'), item.get('c'), item.get('type')
+            if r is None or c is None or not item_type:
+                all_successful = False
+                continue
+            
+            if item_type == 'loot':
+                if not self.request_loot_placement(r, c):
+                    all_successful = False
+            elif item_type == 'one_way_gate':
+                if not self.place_gate(r, c):
+                    all_successful = False
+        
+        return all_successful
+
     # --- Other Placement Tools ---
 
     def place_gate(self, row, col):
@@ -376,8 +403,6 @@ class GameEngine:
         # Note: AS oneWayGateMC sets "blocked=true" when shut.
         if tile.blocked: return False 
         
-        # Ogres block vision if alive
-        if tile.tile_type == 'ogre' and tile.is_alive: return False
         return True
 
     def _check_loot_distraction(self, r, c):
@@ -614,6 +639,7 @@ class GameEngine:
             if tile.group_id is not None and tile.group_id in self.map_data.shooters:
                 for shooter_pos in self.map_data.shooters[tile.group_id]:
                     self._fire_arrow(shooter_pos)
+            self.event_log.append(f"TRIGGERED_PLATE_{tile.group_id}")
 
         # 3. Trigger Lever
         if tile.tile_type == 'lever' and tile.group_id is not None:
@@ -647,14 +673,17 @@ class GameEngine:
         if not self.arrows:
             return
 
+        # In the original ActionScript, an arrow's speed is baseTime / 3, while
+        # Questy's is baseTime. This means an arrow is 3x faster. To simulate this,
+        # we will move the arrow 3 times within a single engine tick.
         deltas = {'up': (-1, 0), 'down': (1, 0), 'left': (0, -1), 'right': (0, 1)}
         
         for arrow in self.arrows:
             if arrow.is_destroyed:
                 continue
 
-            # Arrow moves twice per tick
-            for _ in range(2):
+            # Arrow moves three times per tick to match original game's 3x speed.
+            for _ in range(3):
                 if arrow.is_destroyed: break
 
                 dr, dc = deltas[arrow.direction]
@@ -740,6 +769,7 @@ class GameEngine:
                 if current_tile.group_id in self.map_data.shooters:
                     for shooter_pos in self.map_data.shooters[current_tile.group_id]:
                         self._fire_arrow(shooter_pos)
+                    self.event_log.append(f"TRIGGERED_PLATE_{current_tile.group_id}")
 
             # --- 2. Loot Distraction Check (Priority Over Normal AI) ---
             distraction_dir = self._check_loot_distraction(r, c)
