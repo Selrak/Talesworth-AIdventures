@@ -3,6 +3,9 @@ import copy
 import threading
 import math
 import multiprocessing
+import json
+from pathlib import Path
+
 
 # ==========================================
 # ENGINE INTERFACE REQUIREMENTS
@@ -19,6 +22,52 @@ import multiprocessing
 # - 'items_triggered': int        <-- NEW: Count of loot bags/gates Questy actually interacted with
 # - 'event_log': list of strings  <-- NEW: e.g. ['KEY_GATE', 'OPEN_DOOR_1', 'DIED_PIT']
 # ==========================================
+
+GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
+
+DEFAULT_GS_CFG = {
+    "population_size": 100,
+    "generations": 10000,
+    "base_mutation_rate": 0.2,
+    "max_mutation_rate": 0.95,
+    "tournament_size": 3,
+    "elitism_count": 3,
+}
+
+def _as_int(name, v, lo=None, hi=None):
+    v = int(v)
+    if lo is not None and v < lo: v = lo
+    if hi is not None and v > hi: v = hi
+    return v
+
+def _as_float(name, v, lo=None, hi=None):
+    v = float(v)
+    if lo is not None and v < lo: v = lo
+    if hi is not None and v > hi: v = hi
+    return v
+
+def load_ga_config():
+    data = {}
+    if GS_CONFIG_PATH.exists():
+        try:
+            data = json.loads(GS_CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+
+    cfg = {**DEFAULT_GS_CFG, **{k: data[k] for k in DEFAULT_GS_CFG.keys() if k in data}}
+
+    # Validate / clamp
+    cfg["population_size"]    = _as_int("population_size", cfg["population_size"], lo=2)
+    cfg["generations"]        = _as_int("generations", cfg["generations"], lo=1)
+    cfg["tournament_size"]    = _as_int("tournament_size", cfg["tournament_size"], lo=2)
+    cfg["elitism_count"]      = _as_int("elitism_count", cfg["elitism_count"], lo=0)
+    cfg["base_mutation_rate"] = _as_float("base_mutation_rate", cfg["base_mutation_rate"], lo=0.0, hi=1.0)
+    cfg["max_mutation_rate"]  = _as_float("max_mutation_rate", cfg["max_mutation_rate"], lo=0.0, hi=1.0)
+
+    if cfg["max_mutation_rate"] < cfg["base_mutation_rate"]:
+        cfg["max_mutation_rate"] = cfg["base_mutation_rate"]
+
+    return cfg
 
 # --- Helper function for multiprocessing ---
 # This function must be defined at the top level of the module so it can be "pickled"
@@ -56,13 +105,16 @@ class GeneticSolver:
         # Threading control
         self._stop_event = threading.Event()
         
-        # --- Tuned Configuration ---
-        self.POPULATION_SIZE = 100
-        self.GENERATIONS = 1000
-        self.BASE_MUTATION_RATE = 0.2
+        # --- Load Configuration from JSON ---
+        cfg = load_ga_config()
+        self.POPULATION_SIZE = cfg["population_size"]
+        self.GENERATIONS = cfg["generations"]
+        self.BASE_MUTATION_RATE = cfg["base_mutation_rate"]
+        self.MAX_MUTATION_RATE = cfg["max_mutation_rate"]
+        self.TOURNAMENT_SIZE = cfg["tournament_size"]
+        self.ELITISM_COUNT = cfg["elitism_count"]
         self.current_mutation_rate = self.BASE_MUTATION_RATE
-        self.TOURNAMENT_SIZE = 3      # Reduced from 4 to lower selection pressure
-        self.ELITISM_COUNT = 3        # Reduced to keep gene pool fresh
+
         
         # Build Inventory List from Level Data
         # Format: ['LOOT', 'LOOT', 'GATE']
@@ -147,7 +199,7 @@ class GeneticSolver:
                 
                 # If stagnant for 15 generations, boost mutation
                 if stagnation_counter > 15:
-                    self.current_mutation_rate = min(0.6, self.current_mutation_rate + 0.05)
+                    self.current_mutation_rate = min(self.MAX_MUTATION_RATE, self.current_mutation_rate + 0.05)
                     if generation % 10 == 0:
                         print(f"  [Stagnation detected] Mutation boosted to {self.current_mutation_rate:.2f}")
                 

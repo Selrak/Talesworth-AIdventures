@@ -1,0 +1,8 @@
+{
+  "population_size": 100,
+  "generations": 10000,
+  "base_mutation_rate": 0.2,
+  "max_mutation_rate": 0.95,
+  "tournament_size": 3,
+  "elitism_count": 3
+}

@@ -86,6 +86,7 @@ class GameGUI:
         # Solver state
         self.solver_running = False
         self.solver_instance = None
+        self.level_selection_window_open = False
         
         self._load_assets()
         self._setup_ui()
@@ -327,8 +328,14 @@ class GameGUI:
         # Speed Controls
         self.speed_frame = tk.Frame(self.left_frame, bg="#D2B48C")
         self.speed_frame.pack(pady=10, padx=10, fill=tk.X)
+        
+        # Slower button on the left
         tk.Button(self.speed_frame, text="<<", command=lambda: self.change_speed(-0.5)).pack(side=tk.LEFT)
-        tk.Button(self.speed_frame, text=">>", command=lambda: self.change_speed(0.5)).pack(side=tk.LEFT)
+        # Faster button on the right
+        tk.Button(self.speed_frame, text=">>", command=lambda: self.change_speed(0.5)).pack(side=tk.RIGHT)
+        # Speed label in the middle
+        self.speed_label = tk.Label(self.speed_frame, text=f"x{self.play_speed:.1f}", bg="#D2B48C", font=("Arial", 10))
+        self.speed_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         # Status Label
         # This label is packed from the bottom, allowing it to expand upwards.
@@ -358,18 +365,27 @@ class GameGUI:
                 with open(CONFIG_FILE, 'r') as f:
                     config = json.load(f)
                 geometry = config.get('geometry')
+                window_state = config.get('window_state')
                 if geometry:
                     self.root.geometry(geometry)
+                if window_state == 'zoomed':
+                    # Apply 'zoomed' state after setting geometry
+                    self.root.state('zoomed')
                     return
             except (json.JSONDecodeError, KeyError) as e:
                 print(f"GUI: Could not read config file '{CONFIG_FILE}'. Using defaults. Error: {e}")
         
         # Fallback to default if no config or config is invalid
         self.root.geometry("900x650")
+        # Ensure default state is normal
+        self.root.state('normal')
 
     def _save_window_geometry(self):
         """Saves the current window geometry to the config file."""
-        config = {'geometry': self.root.geometry()}
+        config = {
+            'geometry': self.root.geometry(),
+            'window_state': self.root.state()
+        }
         with open(CONFIG_FILE, 'w') as f:
             json.dump(config, f, indent=4)
 
@@ -570,6 +586,7 @@ class GameGUI:
 
     def change_speed(self, delta):
         self.play_speed = max(0.5, min(20.0, self.play_speed + delta))
+        self.speed_label.config(text=f"x{self.play_speed:.1f}")
 
     def _refresh_gui_state(self):
         self.loot_btn.config(text=f"$ x {self.engine.available_loot}")
@@ -712,6 +729,8 @@ class GameGUI:
                 overlay_x = canvas_x + (canvas_w // 2) - (overlay_w // 2)
                 overlay_y = canvas_y + (canvas_h // 2) - (overlay_h // 2)
                 self.solver_overlay.geometry(f"{overlay_w}x{overlay_h}+{overlay_x}+{overlay_y}")
+                # This is the key fix: Bring the overlay to the front after moving it.
+                self.solver_overlay.lift()
 
         # This ensures the main window's geometry is up-to-date before we calculate the overlay's position.
         self.root.update_idletasks()
@@ -788,7 +807,7 @@ class GameGUI:
                     new_best_genome = message.get('genome')
                     if new_best_genome:
                         self.apply_solver_solution(new_best_genome)
-                    self.root.after(100, check_queue) # Continue polling
+                    self.root.after(30, check_queue) # Continue polling
                 elif message['type'] == 'done':
                     # Solver finished, apply the solution
                     self.solver_running = False
@@ -883,45 +902,55 @@ class GameGUI:
             if self.engine.verbose: print("GUI: Cannot open level select while simulation is running.") # Prevent opening during simulation
             return
 
+        # New: If the window is already open, bring it to the front and do nothing else.
+        if self.level_selection_window_open:
+            # This assumes the window object is stored, but a simple flag is safer.
+            return
+        self.level_selection_window_open = True
+
         level_window = tk.Toplevel(self.root)
         level_window.title("Select Original Level")
 
-        # --- New: Center the window on the main application window ---
-        win_w, win_h = 300, 400
-        
-        # Get main window position and size
         root_x = self.root.winfo_x()
         root_y = self.root.winfo_y()
         root_w = self.root.winfo_width()
         root_h = self.root.winfo_height()
 
-        # Calculate the new window's top-left coordinates
-        pos_x = root_x + (root_w // 2) - (win_w // 2)
-        pos_y = root_y + (root_h // 2) - (win_h // 2)
-        level_window.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        # --- New: Corrected Dynamic Sizing and Centering Logic ---
+        win_w = 300  # Keep a fixed width
 
-        level_window.transient(self.root) # Keep it on top of the main window
-        level_window.grab_set() # Make the window modal to ensure it's visible and interactive
-
+        # 1. Create and populate the widgets first.
         listbox = tk.Listbox(level_window, selectmode=tk.SINGLE)
-        listbox.pack(padx=10, pady=10, fill=tk.BOTH, expand=True)
-
         level_names = []
-        for i, level_string in enumerate(ORIGINAL_LEVELS):
-            # Extract level name from the raw string
+        for i, level_string in enumerate(ORIGINAL_LEVELS): # Extract level name from the raw string
             raw_name = level_string[0:40]
             map_name = raw_name.replace('~', '').replace('`', ' ').strip()
-            listbox.insert(tk.END, f"{i+1:02d}: {map_name}")
             level_names.append(map_name)
+            listbox.insert(tk.END, f"{i+1:02d}: {map_name}")
+
+        # --- This is the key change: Explicitly set the listbox height ---
+        listbox.config(height=len(level_names))
+
+        load_button = tk.Button(level_window, text="Load Selected Level")
+
+        # 2. Pack the widgets so Tkinter can calculate their sizes.
+        listbox.pack(padx=10, pady=(10, 0), fill=tk.BOTH, expand=True)
+        load_button.pack(pady=5, padx=10)
+
+        # 3. Force an update to get the true required height of the packed widgets.
+        level_window.update_idletasks()
+        required_h = level_window.winfo_reqheight() + 30 # Add a margin for the title bar
+
+        # 5. Constrain the calculated height to be no taller than the monitor.
+        screen_h = level_window.winfo_screenheight()
+        win_h = min(required_h, screen_h - 50)
 
         def on_load():
             selection = listbox.curselection()
             if not selection:
                 return
-            
             selected_index = selection[0]
             level_string = ORIGINAL_LEVELS[selected_index]
-            
             if self.engine.verbose: print(f"GUI: Loading original level '{level_names[selected_index]}'")
             new_map_data = load_as3_level(level_string)
             self.engine = GameEngine(new_map_data, verbose=self.engine.verbose)
@@ -929,10 +958,25 @@ class GameGUI:
             self.clear_tools() # Resets UI and redraws map
             self.status_label.config(text=f"Loaded: {level_names[selected_index]}")
             level_window.destroy()
+            self.level_selection_window_open = False # Reset flag
 
-        load_button = tk.Button(level_window, text="Load Selected Level", command=on_load)
-        load_button.pack(pady=5, padx=10)
+        def on_window_close():
+            """Custom close handler to reset the flag."""
+            self.level_selection_window_open = False
+            level_window.destroy()
+
+        # 6. Set the command and bindings now that everything is placed.
+        load_button.config(command=on_load)
         listbox.bind("<Double-1>", lambda e: on_load())
+
+        # 7. Calculate final position and set the geometry.
+        level_window.protocol("WM_DELETE_WINDOW", on_window_close) # Handle closing via 'X' button
+
+        pos_x = root_x + (root_w // 2) - (win_w // 2)
+        pos_y = root_y + (root_h // 2) - (win_h // 2)
+        level_window.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        level_window.transient(self.root) # Keep it on top of the main window
+        level_window.grab_set() # Make the window modal
 
     # --- Rendering ---
 
