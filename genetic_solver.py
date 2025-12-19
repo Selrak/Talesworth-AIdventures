@@ -3,6 +3,12 @@ import copy
 import threading
 import multiprocessing
 import json
+import time
+import statistics
+import re
+from datetime import timedelta
+from level import load_as3_level
+from original_levels import ORIGINAL_LEVELS
 from pathlib import Path
 
 LOG_FILE_PATH = Path(__file__).with_name("genetic_solver_last_run.log")
@@ -103,7 +109,7 @@ class GeneticSolver:
     def stop(self):
         self._stop_event.set()
 
-    def solve(self):
+    def solve(self, log_file_path=None):
         print(f"--- Starting Genetic Solver ---")
         print(f"Inventory: {self.inventory}")
         
@@ -114,13 +120,14 @@ class GeneticSolver:
         best_genome_overall = None
         best_fitness_overall = -float('inf')
         
+        cataclysm_count = 0
         stagnation_counter = 0
         last_best_fitness = -float('inf')
 
         if multiprocessing.current_process().daemon:
-            return None
+            return None, 0, 0
         
-        with open(LOG_FILE_PATH, 'w', encoding='utf-8') as log_file:
+        with open(log_file_path or LOG_FILE_PATH, 'w', encoding='utf-8') as log_file:
             def log_and_print(message):
                 print(message)
                 log_file.write(message + '\n')
@@ -165,6 +172,7 @@ class GeneticSolver:
                     if stagnation_counter > 25:
                         log_and_print(f"  [Cataclysm] Stagnation detected. Wiping bottom 70% of population.")
                         is_cataclysm = True
+                        cataclysm_count += 1
                         stagnation_counter = 0 
                     elif stagnation_counter > 10:
                         self.current_mutation_rate = min(self.MAX_MUTATION_RATE, self.current_mutation_rate + 0.05)
@@ -198,14 +206,14 @@ class GeneticSolver:
                             pass # Found exit, but missed gem. Keep evolving.
                         else:
                             log_and_print(f"✔ SOLUTION FOUND in Gen {generation}!")
-                            return current_best_genome
+                            return current_best_genome, generation, cataclysm_count
         
                     if self._stop_event.is_set():
                         log_and_print(f"🛑 Solver stopped by user at Gen {generation}.")
                         break
                     
                     # 4. Reproduction
-                    next_gen = [g for f, g, r in results[:self.ELITISM_COUNT]]
+                    next_gen = [copy.deepcopy(g) for f, g, r in results[:self.ELITISM_COUNT]]
                     
                     if is_cataclysm:
                         random_fill_count = self.POPULATION_SIZE - len(next_gen)
@@ -221,7 +229,7 @@ class GeneticSolver:
                 
             if not self._stop_event.is_set():
                 log_and_print("❌ Max generations reached.")
-            return best_genome_overall
+            return best_genome_overall, self.GENERATIONS, cataclysm_count
 
     def _calculate_fitness(self, report, is_novel):
         score = 0.0
@@ -332,3 +340,126 @@ class GeneticSolver:
                     if not is_special:
                         tiles.append((r, c))
         return tiles
+
+def main():
+    """
+    Main function to run the genetic solver on all original levels,
+    log the results, and generate a summary report.
+    """
+    EXCLUDED_LEVELS = {19, 22, 25, 30, 32, 33}
+    RUNS_DIR = Path(__file__).parent / "solver_runs"
+    REPORT_FILE = Path(__file__).parent / "solver_overall_report.txt"
+
+    RUNS_DIR.mkdir(exist_ok=True)
+
+    all_run_details = []
+    total_start_time = time.time()
+
+    for i, level_string in enumerate(ORIGINAL_LEVELS):
+        level_num = i + 1
+        if level_num in EXCLUDED_LEVELS:
+            print(f"--- Skipping Level {level_num} (Excluded) ---")
+            continue
+
+        # Extract level name and create a safe filename
+        raw_name = level_string[0:40]
+        map_name = raw_name.replace('~', '').replace('`', ' ').strip()
+        safe_name = re.sub(r'[^\w\s-]', '', map_name).strip().replace(' ', '_')
+        log_filename = f"{level_num:02d}_{safe_name}_solver.log"
+        log_filepath = RUNS_DIR / log_filename
+
+        print(f"\n--- Solving Level {level_num}: {map_name} ---")
+        print(f"Log will be at: {log_filepath}")
+
+        solution = None
+        generations = 0
+        cataclysms = 0
+
+        try:
+            level_data = load_as3_level(level_string)
+            solver = GeneticSolver(
+                engine_class=__import__('engine').GameEngine,
+                level_data=level_data
+            )
+            
+            solution, generations, cataclysms = solver.solve(log_file_path=log_filepath)
+
+            if solution:
+                print(f"✔ Success for level {level_num} in {generations} generations.")
+            else:
+                print(f"❌ Failure for level {level_num}.")
+
+        except Exception as e:
+            print(f"💥 CRITICAL ERROR on level {level_num}: {e}")
+            with open(log_filepath, 'a', encoding='utf-8') as f:
+                import traceback
+                f.write("\n\n--- CRITICAL ERROR ---\n")
+                traceback.print_exc(file=f)
+        
+        all_run_details.append({
+            'num': level_num,
+            'name': map_name,
+            'success': bool(solution),
+            'generations': generations,
+            'cataclysms': cataclysms
+        })
+
+    total_end_time = time.time()
+    total_duration = timedelta(seconds=total_end_time - total_start_time)
+
+    # --- Generate Report ---
+    solved_runs = [r for r in all_run_details if r['success']]
+    failed_runs = [r for r in all_run_details if not r['success']]
+    total_attempted = len(all_run_details)
+
+    report_lines = []
+    report_lines.append("--- Genetic Solver Overall Report ---")
+    report_lines.append(f"Total Run Time: {str(total_duration)}")
+    report_lines.append("-" * 35)
+    report_lines.append(f"Successfully Solved: {len(solved_runs)} / {total_attempted}")
+    report_lines.append(f"Failed (Max Gens/Error): {len(failed_runs)}")
+    report_lines.append("-" * 35)
+
+    if solved_runs:
+        gens_for_solved = [r['generations'] for r in solved_runs]
+        cataclysms_for_solved = [r['cataclysms'] for r in solved_runs]
+
+        max_gen_run = max(solved_runs, key=lambda x: x['generations'])
+        max_cat_run = max(solved_runs, key=lambda x: x['cataclysms'])
+
+        g_min = min(gens_for_solved)
+        g_max = max_gen_run['generations']
+        g_avg = statistics.mean(gens_for_solved)
+        g_med = statistics.median(gens_for_solved)
+        g_stdev = statistics.stdev(gens_for_solved) if len(gens_for_solved) > 1 else 0
+
+        c_min = min(cataclysms_for_solved)
+        c_max = max_cat_run['cataclysms']
+        c_avg = statistics.mean(cataclysms_for_solved)
+        c_med = statistics.median(cataclysms_for_solved)
+        c_stdev = statistics.stdev(cataclysms_for_solved) if len(cataclysms_for_solved) > 1 else 0
+
+        report_lines.append("--- Stats for Solved Levels ---")
+        report_lines.append("\n[Generations to Solve]")
+        report_lines.append(f"  Min: {g_min}, Max: {g_max} (Level {max_gen_run['num']}: {max_gen_run['name']})")
+        report_lines.append(f"  Average: {g_avg:.2f}, Median: {g_med}")
+        report_lines.append(f"  Std Dev: {g_stdev:.2f}")
+        report_lines.append("\n[Cataclysms Triggered]")
+        report_lines.append(f"  Min: {c_min}, Max: {c_max} (Level {max_cat_run['num']}: {max_cat_run['name']})")
+        report_lines.append(f"  Average: {c_avg:.2f}, Median: {c_med}")
+        report_lines.append(f"  Std Dev: {c_stdev:.2f}")
+    
+    report_lines.append("\n" + "-" * 35)
+    report_lines.append("--- Per-Level Breakdown ---")
+    for run in all_run_details:
+        status = "✔ Success" if run['success'] else "❌ Fail"
+        report_lines.append(f"  Level {run['num']:<3} ({run['name']:<35}) | {status:<10} | Gens: {run['generations']:<5} | Cataclysms: {run['cataclysms']}")
+
+    report_content = "\n".join(report_lines)
+    print("\n" + report_content)
+    REPORT_FILE.write_text(report_content, encoding='utf-8')
+    print(f"\nReport saved to {REPORT_FILE}")
+
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+    main()

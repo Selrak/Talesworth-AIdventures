@@ -1,6 +1,6 @@
 {
   "population_size": 200,
-  "generations": 10000,
+  "generations": 2000
   "base_mutation_rate": 0.35,
   "max_mutation_rate": 0.8,
   "tournament_size": 5,
