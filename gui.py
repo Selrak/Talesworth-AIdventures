@@ -4,7 +4,7 @@ import io
 import json
 import os
 import threading
-from queue import Queue
+from queue import Queue, Empty
 import signal
 from engine import GameEngine, GameState
 from level import load_default_level, load_level_from_file, ORIGINAL_LEVELS, load_as3_level
@@ -1036,8 +1036,16 @@ class GameGUI:
                     level_data=self.engine._original_map_data,
                     progress_callback=progress_callback
                 )
-                solution = self.solver_instance.solve()
-                result_queue.put({'type': 'done', 'solution': solution, 'stopped': self.solver_instance._stop_event.is_set()})
+                solver = self.solver_instance
+                # solve() returns (best_genome, generations, cataclysms); generations < GENERATIONS
+                # means a winning genome was found (an empty genome [] is a valid solution).
+                genome, generations, _ = solver.solve()
+                result_queue.put({
+                    'type': 'done',
+                    'solution': genome,
+                    'found': genome is not None and generations < solver.GENERATIONS,
+                    'stopped': solver._stop_event.is_set(),
+                })
             except Exception as e:
                 # New: Print the full error to the console for debugging
                 import traceback
@@ -1052,9 +1060,14 @@ class GameGUI:
 
         # --- Polling Loop for Updates ---
         def check_queue():
-            """Checks the queue for messages from the solver thread."""
-            try:
-                message = result_queue.get_nowait()
+            """Drains the queue of messages from the solver thread, then polls again unless done."""
+            while True:
+                try:
+                    message = result_queue.get_nowait()
+                except Empty:
+                    self.root.after(50, check_queue)  # Nothing more for now, keep polling
+                    return
+
                 if message['type'] == 'progress':
                     # Update the overlay text
                     mut_rate = message.get('mutation_rate', 0.0)
@@ -1063,7 +1076,6 @@ class GameGUI:
                     new_best_genome = message.get('genome')
                     if new_best_genome:
                         self.apply_solver_solution(new_best_genome)
-                    self.root.after(30, check_queue) # Continue polling
                 elif message['type'] == 'done':
                     # Solver finished, apply the solution
                     self.solver_running = False
@@ -1071,26 +1083,26 @@ class GameGUI:
                     self.root.unbind('<Configure>')
 
                     solution = message.get('solution')
-                    if solution:
+                    if solution is not None:  # [] is a valid (empty) placement
                         self.apply_solver_solution(solution)
-                        if message.get('stopped'):
-                            info_label.config(text="Solver Stopped.\nBest solution applied.")
-                        else:
-                            info_label.config(text="Solver Finished!\nSolution Applied.")
+                    if message.get('stopped'):
+                        info_label.config(text="Solver Stopped.\nBest solution applied.")
+                    elif message.get('found'):
+                        info_label.config(text="Solver Finished!\nSolution Applied.")
                     else:
-                        info_label.config(text="Solver finished.\nNo solution found.")
-                    
+                        info_label.config(text="Solver finished.\nNo solution found,\nbest attempt applied.")
+
                     self.root.after(1500, self.solver_overlay.destroy)
                     self._refresh_gui_state() # Re-enable buttons
+                    return  # Stop polling
                 elif message['type'] == 'error':
                     self.solver_running = False
                     self.solver_instance = None
+                    self.root.unbind('<Configure>')
                     info_label.config(text="Error during solving.")
                     self.root.after(3000, self.solver_overlay.destroy)
                     self._refresh_gui_state()
-
-            except Exception: # Queue is empty
-                self.root.after(100, check_queue) # Continue polling
+                    return  # Stop polling
 
         # Disable buttons while solver is running
         self.go_btn.config(state=tk.DISABLED)

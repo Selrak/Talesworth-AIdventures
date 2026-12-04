@@ -40,7 +40,8 @@ def load_ga_config():
     if GS_CONFIG_PATH.exists():
         try:
             data = json.loads(GS_CONFIG_PATH.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception as e:
+            print(f"Warning: could not read {GS_CONFIG_PATH.name} ({e}); using default solver settings.")
             data = {}
 
     cfg = {**DEFAULT_GS_CFG, **{k: data[k] for k in DEFAULT_GS_CFG.keys() if k in data}}
