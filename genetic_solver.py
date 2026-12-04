@@ -1,3 +1,4 @@
+import contextlib
 import random
 import copy
 import threading
@@ -110,9 +111,19 @@ class GeneticSolver:
     def stop(self):
         self._stop_event.set()
 
-    def solve(self, log_file_path=None):
-        print(f"--- Starting Genetic Solver ---")
-        print(f"Inventory: {self.inventory}")
+    def solve(self, log_file_path=None, parallel=True, quiet=False, time_limit=None):
+        """Runs the GA. Returns (best_genome, generation, cataclysms).
+
+        generation < self.GENERATIONS means a winning genome was found at that generation index.
+        parallel=False evaluates in-process (used by bench_solver.py, which parallelises trials instead).
+        time_limit (seconds): give up after this wall time, like reaching the generation cap.
+        After the run, self.evaluations holds the number of simulations performed.
+        """
+        if not quiet:
+            print(f"--- Starting Genetic Solver ---")
+            print(f"Inventory: {self.inventory}")
+        self.evaluations = 0
+        start_time = time.time()
         
         self._stop_event.clear()
         self.behavior_archive.clear()
@@ -125,21 +136,24 @@ class GeneticSolver:
         stagnation_counter = 0
         last_best_fitness = -float('inf')
 
-        if multiprocessing.current_process().daemon:
+        if parallel and multiprocessing.current_process().daemon:
             return None, 0, 0
         
         with open(log_file_path or LOG_FILE_PATH, 'w', encoding='utf-8') as log_file:
             def log_and_print(message):
-                print(message)
+                if not quiet:
+                    print(message)
                 log_file.write(message + '\n')
 
             log_and_print(f"--- Starting Genetic Solver (Trap Puzzle Mode: {self.is_trap_puzzle}) ---")
 
-            with multiprocessing.Pool() as pool:
+            with (multiprocessing.Pool() if parallel else contextlib.nullcontext()) as pool:
+                map_fn = pool.map if parallel else (lambda f, xs: [f(x) for x in xs])
                 for generation in range(self.GENERATIONS):
                     # 1. Evaluate Fitness
                     work_args = [(self.engine_class, self.level_data, genome, self.verbose) for genome in population]
-                    reports = pool.map(evaluate_genome_worker, work_args)
+                    reports = map_fn(evaluate_genome_worker, work_args)
+                    self.evaluations += len(work_args)
 
                     # 2. Calculate Fitness & Novelty
                     results = []
@@ -211,6 +225,9 @@ class GeneticSolver:
         
                     if self._stop_event.is_set():
                         log_and_print(f"🛑 Solver stopped by user at Gen {generation}.")
+                        break
+                    if time_limit is not None and time.time() - start_time > time_limit:
+                        log_and_print(f"⏱ Time limit of {time_limit}s reached at Gen {generation}.")
                         break
                     
                     # 4. Reproduction

@@ -12,3 +12,4 @@ solver_overall_report.txt
 flash_decompress/swf/
 flash_decompress/export/
 flash_decompress/export_floor/
+bench_results/*.log

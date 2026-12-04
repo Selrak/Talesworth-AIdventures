@@ -974,6 +974,32 @@ class GameEngine:
             return True
         return False
     
+    def _dynamic_tile_positions(self):
+        """Tiles whose state can change during a run (doors, one-way gates, ogres, axes)."""
+        positions = set()
+        for group in (self.map_data.lever_doors, self.map_data.ogres, self.map_data.axes):
+            for tiles in group.values():
+                positions.update(tiles)
+        for r in range(self.map_data.rows):
+            for c in range(self.map_data.cols):
+                if self.map_data.get_tile(r, c).tile_type == 'one_way_gate':
+                    positions.add((r, c))
+        return sorted(positions)
+
+    def _state_signature(self, dynamic_tiles):
+        """Hashable snapshot of everything that determines the rest of the run."""
+        tiles = tuple(
+            (t.tile_type, t.group_id, t.is_open, t.blocked, t.is_alive)
+            for t in (self.map_data.get_tile(r, c) for r, c in dynamic_tiles)
+        )
+        return (
+            self.questy_pos, self.questy_entry_direction, self.questy_facing_direction,
+            tuple(self.inventory), self.held_axe, frozenset(self.active_loot), self.gem_collected,
+            tuple(self.boulders),
+            tuple((a.pos, a.direction) for a in self.arrows if not a.is_destroyed),
+            tiles,
+        )
+
     def simulate_run(self, placement_plan: list[dict], max_ticks: int = 2000):
         """
         Runs a full, headless simulation for AI training or analysis.
@@ -1009,16 +1035,29 @@ class GameEngine:
         path_history = [self.questy_pos]
         unique_tiles = {self.questy_pos}
 
+        # Loop detection: the engine is deterministic, so if the complete game state repeats,
+        # the run is an infinite loop. Stop right away instead of simulating up to max_ticks.
+        # The outcome is reported exactly like a max_ticks timeout (same cause prefix).
+        dynamic_tiles = self._dynamic_tile_positions()
+        seen_states = set()
+        loop_detected = False
+
         while self.state == GameState.RUNNING and ticks < max_ticks:
+            state = self._state_signature(dynamic_tiles)
+            if state in seen_states:
+                loop_detected = True
+                break
+            seen_states.add(state)
             self.tick()
             ticks += 1
             if self.questy_pos:
                 path_history.append(self.questy_pos)
                 unique_tiles.add(self.questy_pos)
-        
-        if self.state == GameState.RUNNING and ticks >= max_ticks:
+
+        if self.state == GameState.RUNNING and (loop_detected or ticks >= max_ticks):
             self.state = GameState.LOST
-            self.status_message = "Exceeded max ticks (infinite loop?)"
+            self.status_message = ("Exceeded max ticks (infinite loop detected)" if loop_detected
+                                   else "Exceeded max ticks (infinite loop?)")
 
         # 4. Generate Report
         exit_pos = self.map_data.next_map_tile

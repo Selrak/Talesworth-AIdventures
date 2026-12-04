@@ -1,0 +1,397 @@
+# Spécification du solveur génétique (`genetic_solver.py`)
+
+Ce document décrit chaque choix de l'algorithme génétique selon trois axes :
+**1. Méthode** (ce que fait le code), **2. Justification** (ce que ça apporte à la résolution),
+**3. Risques / prix à payer**.
+
+Règle de rédaction : toute justification ou tout risque **non mesuré** est marqué *(hypothèse)*.
+Quand une mesure du benchmark (`bench_solver.py`, 10 essais par niveau) confirme ou infirme un
+point, la mention *(hypothèse)* est remplacée par les niveaux où l'effet a été observé.
+
+Définitions utilisées par le benchmark :
+- **Niveaux valides** : les 33 niveaux originaux sauf 19, 25, 30, 33 (pas de sortie : coffre / dragon)
+  et 22, 32 (voleur non simulé), soit 27 niveaux.
+- **Résolu** : le solveur renvoie un génome gagnant (sortie atteinte **et** gemme ramassée si le
+  niveau en a une).
+- **Générations** : nombre de générations évaluées (indice de la génération gagnante + 1). Un échec
+  compte pour le plafond (`generations` de la config, 2000) et le taux d'échec est publié à part.
+- **Limite de temps** : un essai qui dépasse 60 s est aussi un échec (`--time-limit 60`, valeur par
+  défaut du benchmark). Le temps est mesuré avec 10 essais simultanés sur la machine de référence
+  (10 cœurs, dont 4 performants) : il dépend donc de la charge et du type de cœur. La référence a été
+  mesurée sans limite, puis recalculée avec la règle des 60 s à partir des temps enregistrés.
+- **Coût** : nombre de simulations (générations × population) et temps réel. Un gain en générations
+  obtenu seulement en gonflant la population n'est pas accepté.
+
+---
+
+## 0. Vue d'ensemble
+
+Le problème : choisir des cases pour un inventaire fixe d'objets (N sacs de butin `LOOT`, M portes à
+sens unique `GATE`) tel que la simulation déterministe du moteur (`engine.GameEngine.simulate_run`)
+se termine par une victoire (et la gemme si présente). L'espace de recherche vaut environ
+`P^(N+M)` où `P` est le nombre de cases plaçables (de l'ordre de 40 à 90), donc jusqu'à ~10^20 pour
+les gros inventaires (niveau 21 : 10 sacs).
+
+Boucle par génération : évaluer toute la population (simulation) → calculer la fitness → trier →
+adapter la mutation / déclencher un cataclysme → garder les élites → produire les enfants par
+tournoi + croisement + mutation.
+
+---
+
+## 1. Représentation (génome)
+
+**1. Méthode.** Un génome est une liste de longueur fixe `N+M`, un gène par objet de l'inventaire,
+dans l'ordre `LOOT…LOOT, GATE…GATE`. Chaque gène = `{'type', 'r', 'c'}`. Les positions sont tirées
+dans `walkable_tiles` : cases `walkable` hors départ, sortie, grille et clé. Deux gènes peuvent
+pointer la même case ; au placement, le moteur refuse silencieusement le second objet (case déjà
+occupée), qui est donc perdu pour la simulation.
+
+**2. Justification.**
+- Longueur fixe et ordre fixe des types : le croisement gène à gène reste toujours valide (un enfant
+  a exactement l'inventaire du niveau) *(hypothèse)*.
+- Les collisions permettent implicitement « de ne pas utiliser » un objet, ce qui est parfois
+  nécessaire (solutions utilisant moins d'objets que l'inventaire) *(hypothèse)*.
+
+**3. Risques / prix.**
+- `walkable_tiles` n'exclut pas les cases de départ des rochers, que le moteur refuse : des gènes
+  sont gaspillés *(hypothèse)*.
+- Le filtre teste aussi un type `'arrow'` qui n'existe pas (code mort sans effet).
+- Symétrie : les sacs sont interchangeables, donc `k!` génomes différents codent le même placement.
+  Le croisement uniforme mélange des positions de sacs « sans rapport », et une bonne combinaison
+  peut être cassée *(hypothèse)*.
+- Une collision gaspille un objet de façon invisible : le génome semble utiliser N objets mais n'en
+  pose que N-1 *(hypothèse)*.
+
+## 2. Initialisation
+
+**1. Méthode.** `_init_population` : chaque gène reçoit une case uniforme dans `walkable_tiles`.
+
+**2. Justification.** Couverture uniforme de l'espace, aucun biais a priori *(hypothèse)*.
+
+**3. Risques / prix.** Aucune connaissance du niveau (chemin de Questy, cases visibles depuis le
+trajet). Sur les grands niveaux, la plupart des placements initiaux sont hors du trajet et
+n'influencent rien : population initiale peu informative *(hypothèse)*.
+
+## 3. Évaluation (simulation)
+
+**1. Méthode.** Chaque génome est joué en entier par `evaluate_genome_worker` : nouveau
+`GameEngine` (copie profonde de la carte), `simulate_run(plan, max_ticks=1000)`, rapport (succès,
+pas, cause de mort, gemme, cases uniques, distance finale à la sortie, clé, objets déclenchés,
+journal d'événements). Par défaut (GUI), un `multiprocessing.Pool` évalue la population en
+parallèle. `solve(parallel=False)` évalue en série (utilisé par le benchmark, qui parallélise les
+essais à la place).
+
+*Modification M1 — détection de boucle.* `simulate_run` mémorise à chaque tick une signature
+complète de l'état (position, directions et inventaire de Questy, haches, sacs actifs, gemme,
+rochers, flèches, état des portes / portes à sens unique / ogres / haches). Si une signature se
+répète, la partie est une boucle infinie (moteur déterministe) : arrêt immédiat, rapporté comme un
+timeout (`Exceeded max ticks (infinite loop detected)`).
+
+**2. Justification.** La simulation est la vérité terrain : déterministe, exacte, elle n'impose
+aucun modèle approché du jeu. Le parallélisme exploite tous les cœurs dans le GUI *(hypothèse)*.
+- M1 : une partie en boucle était simulée jusqu'à 1000 ticks pour rien. Observé : 357 boucles sur
+  1 080 génomes aléatoires (tous niveaux valides), simulations ×3,1 plus rapides, fitness identique
+  (hors nouveauté) sur les 1 080 ; générations identiques essai par essai sur les 236 essais résolus
+  en moins de 60 s avant et après ; temps total des essais résolus ×1,30 plus court. Gains les plus nets là où les boucles
+  dominent : simulations par seconde ×2,5 au niveau 28, ×1,9 au niveau 27, ×1,25 au niveau 21.
+
+**3. Risques / prix.**
+- Coût de l'algorithme : chaque évaluation fait 2 copies profondes de la carte (`__init__` +
+  `reset_level`) et jusqu'à 1000 ticks. La simulation est un coût majeur mais pas le seul : M1 la
+  rend ×3,1 plus rapide alors que le temps total ne baisse que de ×1,30 (tous niveaux). Le reste
+  (copies de génomes, sélection, construction des moteurs) pèse donc lourd.
+- M1 : le journal d'événements d'une partie en boucle est tronqué au premier cycle, ce qui change sa
+  signature de nouveauté (§5), donc les tirages aléatoires suivants et toute la trajectoire de
+  l'algorithme. Observé au niveau 27 (essai 8 sans limite de temps : 96 → 262 générations) ; aucun
+  effet sur les 236 essais comparables des autres niveaux. Le
+  calcul de signature coûte un peu à chaque tick, compensé par l'arrêt anticipé.
+- Le `Pool` envoie `level_data` (MapData complet) et la classe moteur pour **chaque** génome : la
+  sérialisation peut coûter autant que la simulation sur les niveaux faciles *(hypothèse)*.
+- Démarrage du `Pool` (~0,3-0,7 s, mode spawn sur macOS) à chaque appel de `solve()` : mesuré dans
+  le GUI (niveau 1 résolu en ~0,4 s, quasi entièrement du démarrage).
+- `max_ticks=1000` ici, alors que la fitness raisonne sur 2000 pas (voir §4) : incohérence sans
+  effet tant qu'aucune solution ne dépasse 1000 pas *(hypothèse)*.
+
+## 4. Fonction de fitness
+
+**1. Méthode.** `_calculate_fitness(report, is_novel)`, par paliers :
+
+| Palier | Condition | Points |
+|---|---|---|
+| Succès | `success` | 100 000 + (2000 − pas), +5000 si gemme ramassée (niveau à gemme) |
+| Clé | clé en poche (même mort ensuite) | +50 000 |
+| Timeout | boucle infinie (`Exceeded max ticks`) | −10 000, et aucun bonus d'événement |
+| Kills | `KILLED`/`DESTROYED` dans le journal | +5000 chacun, max 5 |
+| Dalles | `TRIGGERED_PLATE` | +1000 chacune, max 3 |
+| Portes | `OPEN_DOOR` | +2000 chacune, max 3 |
+| Nouveauté | signature d'événements jamais vue | +2000 |
+| Exploration | cases uniques visitées | +50 par case |
+| Économie | objets déclenchés | −50 par objet |
+| Distance | hors timeout : distance de Manhattan finale à la sortie | +(100 − d) × 5 |
+| Gemme | gemme ramassée (hors succès) | +2000 |
+
+**2. Justification.**
+- Paliers très séparés : tout succès bat tout échec, et avoir la clé bat tout ce qui ne l'a pas.
+  L'ordre lexicographique guide la recherche vers les jalons obligatoires (clé → grille → sortie)
+  *(hypothèse)*.
+- Les bonus d'événements (ogres tués, dalles, leviers) récompensent les étapes intermédiaires des
+  puzzles à mécanismes *(hypothèse)*.
+- La pénalité de timeout évite de récompenser les boucles infinies, qui « explorent » beaucoup et
+  accumulent des événements *(hypothèse)*.
+- Distance et exploration donnent un gradient quand aucun jalon n'est atteint *(hypothèse)*.
+
+**3. Risques / prix.**
+- La distance de Manhattan ignore les murs : elle peut pousser vers une impasse proche de la sortie
+  à vol d'oiseau *(hypothèse)*.
+- `DESTROYED` n'est jamais émis par le moteur, et les ogres tués par un rocher ou une flèche ne sont
+  pas journalisés : seuls les kills « à la hache » sont récompensés *(hypothèse sur l'impact)*.
+- `OPEN_DOOR` est émis à chaque bascule de levier, y compris quand il **ferme** les portes : le bonus
+  peut récompenser un mauvais état *(hypothèse)*.
+- Le bonus clé (+50 000) écrase tout le reste : une fois la clé prise par toute la population,
+  plus de pression vers la grille ou la sortie autre que la distance (±500) *(hypothèse)*.
+- Gemme exigée : un succès sans gemme vaut < 105 000 et le solveur continue. Dans un niveau où la
+  gemme est sur un détour, la population peut converger vers la sortie directe (≥ 100 000) et ne
+  plus jamais explorer le détour *(hypothèse)*.
+- −50 par objet déclenché pénalise des solutions qui ont besoin de tous leurs objets (faible
+  amplitude) *(hypothèse)*.
+
+## 5. Archive de nouveauté
+
+**1. Méthode.** La signature d'un individu est le tuple de son journal d'événements. Une archive
+globale (sur tout le run) retient les signatures vues ; la première apparition d'une signature
+rapporte +2000.
+
+**2. Justification.** Favoriser les comportements nouveaux et éviter que la population ne s'enlise
+dans une stratégie unique *(hypothèse)*.
+
+**3. Risques / prix.**
+- Fitness non stationnaire : un génome élite nouveau à la génération g perd ses +2000 à g+1. Le
+  « meilleur courant » peut baisser sans que rien n'ait régressé, ce qui fausse le compteur de
+  stagnation *(hypothèse)*.
+- Le bonus est accordé au premier individu de la génération qui porte la signature, pas au plus
+  méritant *(hypothèse)*.
+- Une signature vide (aucun événement) n'est jamais nouvelle ; l'archive n'est jamais purgée
+  (mémoire croissante, négligeable sur 2000 générations) *(hypothèse)*.
+
+## 6. Sélection par tournoi
+
+**1. Méthode.** `_tournament_select` : `TOURNAMENT_SIZE` individus (config : 5) tirés **avec remise**
+dans la population classée ; le meilleur est copié.
+
+**2. Justification.** Pression de sélection réglable par `k`, robuste aux écarts d'échelle de la
+fitness à paliers (seul l'ordre compte) *(hypothèse)*.
+
+**3. Risques / prix.** `k=5` sur 200 individus est une pression forte : convergence rapide vers un
+optimum local, perte de diversité *(hypothèse)*.
+
+## 7. Élitisme
+
+**1. Méthode.** Les `ELITISM_COUNT` meilleurs (config : 7) passent tels quels à la génération
+suivante.
+
+**2. Justification.** Le meilleur ne peut pas être perdu ; progression monotone du meilleur
+(au bruit de la nouveauté près) *(hypothèse)*.
+
+**3. Risques / prix.** Les élites sont réévaluées chaque génération (simulation à nouveau payée
+alors que le moteur est déterministe) : 7/200 = 3,5 % de calcul gaspillé *(hypothèse)*.
+
+## 8. Croisement
+
+**1. Méthode.** `_crossover` : uniforme, chaque gène vient de l'un ou l'autre parent avec
+probabilité 0,5. Toujours appliqué (pas de taux de croisement).
+
+**2. Justification.** Recombine des positions d'objets indépendantes, utile quand chaque objet
+résout une étape distincte du puzzle *(hypothèse)*.
+
+**3. Risques / prix.** Les objets interagissent fortement (un sac change le trajet, donc l'effet de
+tous les objets en aval) : le croisement uniforme casse souvent les combinaisons gagnantes
+*(hypothèse)*. Voir aussi la symétrie des sacs (§1).
+
+## 9. Mutation
+
+**1. Méthode.** `_mutate` : avec probabilité `current_mutation_rate` (par génome, pas par gène), un
+seul gène reçoit une case uniforme dans tout le niveau.
+
+**2. Justification.** Une seule modification à la fois garde la majeure partie d'une bonne
+solution ; le tirage uniforme permet des sauts n'importe où *(hypothèse)*.
+
+**3. Risques / prix.**
+- Aucune mutation « locale » (case voisine) : un sac presque bien placé doit retomber exactement
+  sur la bonne case parmi ~50-90 *(hypothèse)*.
+- Avec un taux de 0,35, 65 % des enfants ne sont que des recombinaisons des parents : peu de
+  nouveauté génétique une fois la population homogène *(hypothèse)*.
+
+## 10. Mutation adaptative
+
+**1. Méthode.** Compteur de stagnation : remis à 0 (et taux remis à `base_mutation_rate`, config
+0,35) quand le meilleur de la génération dépasse le meilleur historique. Au-delà de 10 générations
+sans progrès, le taux augmente de 0,05 par génération, jusqu'à `max_mutation_rate` (0,8).
+
+**2. Justification.** Exploiter tant que ça progresse, explorer davantage quand ça stagne
+*(hypothèse)*.
+
+**3. Risques / prix.** Le compteur dépend du bruit de la nouveauté (§5) *(hypothèse)*.
+
+## 11. Cataclysme
+
+**1. Méthode.** Au-delà de 25 générations de stagnation : on garde les élites et on remplace **tout
+le reste** de la population par des individus aléatoires (le message de log dit « bottom 70 % »,
+mais le code remplace `POPULATION_SIZE − ELITISM_COUNT` individus). Le compteur repart à 0.
+
+**2. Justification.** Sortir d'un optimum local en réinjectant massivement de la diversité, tout en
+gardant le meilleur acquis *(hypothèse)*.
+
+**3. Risques / prix.** Les individus aléatoires sont très en dessous des élites (paliers de
+fitness) : le tournoi les élimine en quelques générations et la population reconverge vers les
+élites, donc vers le même optimum local *(hypothèse)*.
+
+## 12. Arrêt
+
+**1. Méthode.** Succès (fitness ≥ 100 000, `success` vrai, et gemme si le niveau en a une), ou
+`GENERATIONS` atteint (config : 2000), ou arrêt utilisateur. Retour : `(génome, génération,
+cataclysmes)` ; `génération < GENERATIONS` signifie qu'une solution a été trouvée.
+
+**2. Justification.** Ne jamais accepter un « succès » qui ne vient pas du moteur (la fitness seule
+pourrait être gonflée) *(hypothèse)*.
+
+**3. Risques / prix.** Aucun.
+
+## 13. Paramètres (`genetic_solver_config.json`)
+
+| Paramètre | Valeur | Remarque |
+|---|---|---|
+| `population_size` | 200 | |
+| `generations` | 2000 | plafond, et coût d'un échec dans le benchmark |
+| `base_mutation_rate` | 0,35 | |
+| `max_mutation_rate` | 0,8 | |
+| `tournament_size` | 5 | |
+| `elitism_count` | 7 | |
+
+Le paramètre `is_trap_puzzle` est calculé mais jamais utilisé.
+
+---
+
+## Journal des mesures et modifications
+
+Chaque modification de l'algorithme est décrite ici avec la mesure avant / après
+(`bench_solver.py`, 10 essais par niveau, graines fixes `1000 × niveau + essai`).
+
+### R0 — Référence d'origine (plafond 2000 générations, sans limite de temps)
+
+`bench_results/baseline.json` — algorithme d'origine, config corrigée (population 200), 10 essais
+par niveau, 10 essais simultanés. Durée totale 88 min.
+
+| Niv. | Nom | Moy. | σ | Max | Échecs | Simulations | Temps |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | The Adventure Begins... | 1.0 | 0.0 | 1 | 0% | 200 | 0.4 s |
+| 2 | Loot Bag Junkie | 1.0 | 0.0 | 1 | 0% | 200 | 1.9 s |
+| 3 | One Way Ticket To Treasure | 1.0 | 0.0 | 1 | 0% | 200 | 1.9 s |
+| 4 | Meet The Directional Arrow | 1.0 | 0.0 | 1 | 0% | 200 | 1.7 s |
+| 5 | A Determined Adventurer | 1.0 | 0.0 | 1 | 0% | 200 | 2.2 s |
+| 6 | Questy's First Decision | 1.3 | 0.5 | 2 | 0% | 260 | 2.3 s |
+| 7 | The Lots Of Help Room | 1.1 | 0.3 | 2 | 0% | 220 | 0.6 s |
+| 8 | Lever Doors Have No Peepholes | 1.6 | 0.5 | 2 | 0% | 320 | 2.9 s |
+| 9 | One Circle Is Enough | 1.5 | 0.7 | 3 | 0% | 300 | 2.6 s |
+| 10 | The Room 'O Many Pits | 5.4 | 2.1 | 8 | 0% | 1080 | 3.5 s |
+| 11 | Questy's Cat-like Reflexes Are Key | 6.0 | 1.8 | 9 | 0% | 1200 | 3.5 s |
+| 12 | I Got Your Back | 25.5 | 18.5 | 61 | 0% | 5100 | 17.7 s |
+| 13 | The Art Of The Lever | 2.8 | 0.6 | 4 | 0% | 560 | 4.1 s |
+| 14 | Change Of Scenery | 16.0 | 15.0 | 38 | 0% | 3200 | 9.4 s |
+| 15 | Gathering No Moss | 7.7 | 3.5 | 13 | 0% | 1540 | 3.7 s |
+| 16 | An Architect's First Design | 13.9 | 6.8 | 25 | 0% | 2780 | 8.0 s |
+| 17 | Loops Abound When Gates Are Found | 68.5 | 100.4 | 349 | 0% | 13700 | 49.9 s |
+| 18 | Taking Things In Pieces | 109.4 | 226.7 | 736 | 0% | 21880 | 104.3 s |
+| 20 | Keep Your Eyes On The Prize | 8.5 | 4.2 | 20 | 0% | 1700 | 4.1 s |
+| 21 | Working In Reverse | 367.8 | 508.0 | 1770 | 0% | 73560 | 281.3 s |
+| 23 | Who Does The Dirty Work? | 105.5 | 91.0 | 268 | 0% | 21100 | 50.9 s |
+| 24 | Remember Where You Put It | 11.0 | 7.4 | 29 | 0% | 2200 | 6.8 s |
+| 26 | How Many Ways To Skin An Ogre? | 25.1 | 22.1 | 68 | 0% | 5020 | 13.7 s |
+| 27 | Boulders Care Nothing For Loot | 931.9 | 696.7 | 2000 | 20% | 186380 | 791.6 s |
+| 28 | Line 'Em Up! | 1407.5 | 924.7 | 2000 | 60% | 281500 | 1757.7 s |
+| 29 | The Room That Looks Like EG | 54.4 | 54.2 | 184 | 0% | 10880 | 32.0 s |
+| 31 | Those Pesky Arrow Traps | 21.6 | 25.4 | 93 | 0% | 4320 | 13.1 s |
+
+**Moyenne des moyennes : 118.5 générations.**
+
+Pire cas : **niveau 28 « Line 'Em Up! », 1407,5 générations en moyenne (σ 924,7), 60 % d'échecs**.
+Ensuite 27 (931,9, 20 % d'échecs) et 21 (367,8).
+
+### R0@60s — la même référence, règle des 60 s appliquée
+
+`bench_results/baseline_60s.json` : mêmes essais, tout essai de plus de 60 s compté comme un échec.
+
+| Niv. | Nom | Moy. | σ | Max | Échecs | Simulations | Temps |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | The Adventure Begins... | 1.0 | 0.0 | 1 | 0% | 200 | 0.4 s |
+| 2 | Loot Bag Junkie | 1.0 | 0.0 | 1 | 0% | 200 | 1.9 s |
+| 3 | One Way Ticket To Treasure | 1.0 | 0.0 | 1 | 0% | 200 | 1.9 s |
+| 4 | Meet The Directional Arrow | 1.0 | 0.0 | 1 | 0% | 200 | 1.7 s |
+| 5 | A Determined Adventurer | 1.0 | 0.0 | 1 | 0% | 200 | 2.2 s |
+| 6 | Questy's First Decision | 1.3 | 0.5 | 2 | 0% | 260 | 2.3 s |
+| 7 | The Lots Of Help Room | 1.1 | 0.3 | 2 | 0% | 220 | 0.6 s |
+| 8 | Lever Doors Have No Peepholes | 1.6 | 0.5 | 2 | 0% | 320 | 2.9 s |
+| 9 | One Circle Is Enough | 1.5 | 0.7 | 3 | 0% | 300 | 2.6 s |
+| 10 | The Room 'O Many Pits | 5.4 | 2.1 | 8 | 0% | 1080 | 3.5 s |
+| 11 | Questy's Cat-like Reflexes Are Key | 6.0 | 1.8 | 9 | 0% | 1200 | 3.5 s |
+| 12 | I Got Your Back | 25.5 | 18.5 | 61 | 0% | 5100 | 17.7 s |
+| 13 | The Art Of The Lever | 2.8 | 0.6 | 4 | 0% | 560 | 4.1 s |
+| 14 | Change Of Scenery | 16.0 | 15.0 | 38 | 0% | 3200 | 9.4 s |
+| 15 | Gathering No Moss | 7.7 | 3.5 | 13 | 0% | 1540 | 3.7 s |
+| 16 | An Architect's First Design | 13.9 | 6.8 | 25 | 0% | 2780 | 8.0 s |
+| 17 | Loops Abound When Gates Are Found | 233.6 | 620.9 | 2000 | 10% | 13700 | 49.9 s |
+| 18 | Taking Things In Pieces | 607.6 | 960.9 | 2000 | 30% | 21880 | 104.3 s |
+| 20 | Keep Your Eyes On The Prize | 8.5 | 4.2 | 20 | 0% | 1700 | 4.1 s |
+| 21 | Working In Reverse | 1806.7 | 611.3 | 2000 | 90% | 73560 | 281.3 s |
+| 23 | Who Does The Dirty Work? | 824.5 | 1012.0 | 2000 | 40% | 21100 | 50.9 s |
+| 24 | Remember Where You Put It | 11.0 | 7.4 | 29 | 0% | 2200 | 6.8 s |
+| 26 | How Many Ways To Skin An Ogre? | 25.1 | 22.1 | 68 | 0% | 5020 | 13.7 s |
+| 27 | Boulders Care Nothing For Loot | 2000.0 | 0.0 | 2000 | 100% | 186380 | 791.6 s |
+| 28 | Line 'Em Up! | 1610.5 | 821.2 | 2000 | 80% | 281500 | 1757.7 s |
+| 29 | The Room That Looks Like EG | 236.0 | 620.5 | 2000 | 10% | 10880 | 32.0 s |
+| 31 | Those Pesky Arrow Traps | 212.3 | 628.1 | 2000 | 10% | 4320 | 13.1 s |
+
+**Moyenne des moyennes : 283.8 générations.**
+
+Pire cas : **niveau 27 « Boulders Care Nothing For Loot », 2000 générations (σ 0), 100 % d'échecs**.
+
+### M1 — détection de boucle (§3)
+
+`bench_results/loopdetect.json` (mesuré en deux parties sur les cœurs libres : 25 niveaux sur
+3 workers, puis 27-28 sur 4 workers, en parallèle de la fin de R0).
+
+| Niv. | Nom | Moy. | σ | Max | Échecs | Simulations | Temps |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | The Adventure Begins... | 1.0 | 0.0 | 1 | 0% | 200 | 0.4 s |
+| 2 | Loot Bag Junkie | 1.0 | 0.0 | 1 | 0% | 200 | 0.4 s |
+| 3 | One Way Ticket To Treasure | 1.0 | 0.0 | 1 | 0% | 200 | 0.5 s |
+| 4 | Meet The Directional Arrow | 1.0 | 0.0 | 1 | 0% | 200 | 0.4 s |
+| 5 | A Determined Adventurer | 1.0 | 0.0 | 1 | 0% | 200 | 0.5 s |
+| 6 | Questy's First Decision | 1.3 | 0.5 | 2 | 0% | 260 | 0.6 s |
+| 7 | The Lots Of Help Room | 1.1 | 0.3 | 2 | 0% | 220 | 0.5 s |
+| 8 | Lever Doors Have No Peepholes | 1.6 | 0.5 | 2 | 0% | 320 | 0.8 s |
+| 9 | One Circle Is Enough | 1.5 | 0.7 | 3 | 0% | 300 | 0.6 s |
+| 10 | The Room 'O Many Pits | 5.4 | 2.1 | 8 | 0% | 1080 | 2.3 s |
+| 11 | Questy's Cat-like Reflexes Are Key | 6.0 | 1.8 | 9 | 0% | 1200 | 2.8 s |
+| 12 | I Got Your Back | 25.5 | 18.5 | 61 | 0% | 5100 | 12.4 s |
+| 13 | The Art Of The Lever | 2.8 | 0.6 | 4 | 0% | 560 | 1.3 s |
+| 14 | Change Of Scenery | 16.0 | 15.0 | 38 | 0% | 3200 | 8.1 s |
+| 15 | Gathering No Moss | 7.7 | 3.5 | 13 | 0% | 1540 | 4.0 s |
+| 16 | An Architect's First Design | 13.9 | 6.8 | 25 | 0% | 2780 | 6.8 s |
+| 17 | Loops Abound When Gates Are Found | 233.6 | 620.9 | 2000 | 10% | 9440 | 22.5 s |
+| 18 | Taking Things In Pieces | 607.6 | 960.9 | 2000 | 30% | 8400 | 22.0 s |
+| 20 | Keep Your Eyes On The Prize | 8.5 | 4.2 | 20 | 0% | 1700 | 4.1 s |
+| 21 | Working In Reverse | 1616.5 | 808.5 | 2000 | 80% | 19000 | 58.2 s |
+| 23 | Who Does The Dirty Work? | 824.5 | 1012.0 | 2000 | 40% | 14560 | 36.2 s |
+| 24 | Remember Where You Put It | 11.0 | 7.4 | 29 | 0% | 2200 | 5.2 s |
+| 26 | How Many Ways To Skin An Ogre? | 25.1 | 22.1 | 68 | 0% | 5020 | 12.5 s |
+| 27 | Boulders Care Nothing For Loot | 2000.0 | 0.0 | 2000 | 100% | 26620 | 60.2 s |
+| 28 | Line 'Em Up! | 1420.7 | 932.9 | 2000 | 70% | 20120 | 51.2 s |
+| 29 | The Room That Looks Like EG | 236.0 | 620.5 | 2000 | 10% | 9320 | 23.2 s |
+| 31 | Those Pesky Arrow Traps | 21.6 | 25.4 | 93 | 0% | 4320 | 10.9 s |
+
+**Moyenne des moyennes : 262.7 générations.**
+
+Générations identiques à R0 sur les 236 essais résolus des deux côtés ; les essais qui passent sous
+la barre des 60 s sont dans les niveaux 21 et 28. La trajectoire peut différer quand des parties
+bouclent (niveau 27, essai 8 sans limite : 96 → 262 générations, via la signature de nouveauté). Moyenne **283,8 → 262,7** ; pire cas inchangé : **niveau 27, 2000 générations (σ 0),
+100 % d'échecs**.
