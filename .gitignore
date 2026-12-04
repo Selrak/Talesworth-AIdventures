@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+
+# Local GUI / solver state
+gui_config.json
+genetic_solver_last_run.log
+solver_runs/
+solver_overall_report.txt
+
+# SWF and full decompilation output (regenerate with flash_decompress/README.md)
+flash_decompress/swf/
+flash_decompress/export/
+flash_decompress/export_floor/
