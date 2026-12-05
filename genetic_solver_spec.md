@@ -232,9 +232,18 @@ seul gène reçoit une case uniforme dans tout le niveau.
 **2. Justification.** Une seule modification à la fois garde la majeure partie d'une bonne
 solution ; le tirage uniforme permet des sauts n'importe où *(hypothèse)*.
 
+*Modification M6 — mutation locale (par défaut).* Quand un gène mute, une fois sur deux il va sur
+une case plaçable à 2 pas ou moins (distance de Manhattan) de sa position actuelle, sinon sur une
+case uniforme comme avant (`GA_MUTATION_MODE=one` pour l'opérateur d'origine).
+
+- M6 : affiner un placement presque bon. Observé : niveau 21 1063,5 → 527,2 (50 → 20 % d'échecs),
+  27 1466,9 → 970,6 (70 → 40 %), 28 1420,7 → 855,0 (70 → 40 %), 18 235,8 → 97,2 (10 → 0 %).
+
 **3. Risques / prix.**
-- Aucune mutation « locale » (case voisine) : un sac presque bien placé doit retomber exactement
-  sur la bonne case parmi ~50-90 *(hypothèse)*.
+- Sans mutation locale, un sac presque bien placé devait retomber exactement sur la bonne case parmi
+  ~50-90. Confirmé par M6 (gains aux niveaux 18, 21, 27, 28).
+- M6 : moins de sauts lointains. Observé : niveau 29 54,4 → 122,1, 23 105,5 → 131,0,
+  15 7,7 → 14,5 ; +2 à +3 générations aux niveaux 12, 14, 24.
 - Avec un taux de 0,35, 65 % des enfants ne sont que des recombinaisons des parents : peu de
   nouveauté génétique une fois la population homogène *(hypothèse)*.
 
@@ -502,3 +511,42 @@ Nouvelle moyenne estimée (M3 avec le niveau 21 de M5) : **162,7** ; pire cas in
 La mutation gène par gène aide 27 et 28 mais détruit le 21 (10 sacs : ~1,75 gène muté par enfant
 casse les combinaisons). La mutation locale améliore les trois : candidate M6, à valider sur tous les
 niveaux.
+
+### M6 — mutation locale par défaut (§9)
+
+`bench_results/m6_local.json` — 10 essais par niveau, 60 s CPU, avec M5.
+
+| Niv. | Nom | Moy. | σ | Max | Échecs | Simulations | CPU |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | The Adventure Begins... | 1.0 | 0.0 | 1 | 0% | 1 | 0.0 s |
+| 2 | Loot Bag Junkie | 1.0 | 0.0 | 1 | 0% | 20 | 0.0 s |
+| 3 | One Way Ticket To Treasure | 1.0 | 0.0 | 1 | 0% | 29 | 0.0 s |
+| 4 | Meet The Directional Arrow | 1.0 | 0.0 | 1 | 0% | 26 | 0.0 s |
+| 5 | A Determined Adventurer | 1.0 | 0.0 | 1 | 0% | 26 | 0.0 s |
+| 6 | Questy's First Decision | 1.4 | 0.7 | 3 | 0% | 217 | 0.1 s |
+| 7 | The Lots Of Help Room | 1.1 | 0.3 | 2 | 0% | 180 | 0.1 s |
+| 8 | Lever Doors Have No Peepholes | 2.0 | 1.2 | 5 | 0% | 243 | 0.1 s |
+| 9 | One Circle Is Enough | 1.4 | 0.5 | 2 | 0% | 211 | 0.1 s |
+| 10 | The Room 'O Many Pits | 6.5 | 1.8 | 9 | 0% | 1173 | 0.4 s |
+| 11 | Questy's Cat-like Reflexes Are Key | 6.0 | 1.8 | 8 | 0% | 948 | 0.4 s |
+| 12 | I Got Your Back | 28.9 | 26.6 | 91 | 0% | 2611 | 1.2 s |
+| 13 | The Art Of The Lever | 3.1 | 1.0 | 5 | 0% | 431 | 0.2 s |
+| 14 | Change Of Scenery | 18.5 | 22.5 | 61 | 0% | 2749 | 1.6 s |
+| 15 | Gathering No Moss | 14.5 | 13.5 | 37 | 0% | 1644 | 0.9 s |
+| 16 | An Architect's First Design | 15.3 | 12.6 | 46 | 0% | 1943 | 1.0 s |
+| 17 | Loops Abound When Gates Are Found | 62.7 | 43.1 | 165 | 0% | 6446 | 3.3 s |
+| 18 | Taking Things In Pieces | 97.2 | 266.3 | 855 | 0% | 10808 | 6.2 s |
+| 20 | Keep Your Eyes On The Prize | 7.3 | 2.1 | 11 | 0% | 1136 | 0.6 s |
+| 21 | Working In Reverse | 527.2 | 778.9 | 2000 | 20% | 32772 | 32.5 s |
+| 23 | Who Does The Dirty Work? | 131.0 | 106.2 | 331 | 0% | 22979 | 13.6 s |
+| 24 | Remember Where You Put It | 14.4 | 9.5 | 31 | 0% | 2649 | 1.5 s |
+| 26 | How Many Ways To Skin An Ogre? | 26.7 | 14.5 | 51 | 0% | 4150 | 2.6 s |
+| 27 | Boulders Care Nothing For Loot | 970.6 | 898.3 | 2000 | 40% | 70212 | 33.5 s |
+| 28 | Line 'Em Up! | 855.0 | 985.5 | 2000 | 40% | 37492 | 29.3 s |
+| 29 | The Room That Looks Like EG | 122.1 | 73.2 | 262 | 0% | 14644 | 8.4 s |
+| 31 | Those Pesky Arrow Traps | 23.6 | 26.2 | 97 | 0% | 3711 | 2.4 s |
+
+Moyenne **169,2 (M3) / 162,7 (M5 estimée) → 108,9**. Pire cas : **niveau 27 « Boulders Care Nothing For
+Loot », 970,6 générations (σ 898,3), 40 % d'échecs** ; puis 28 (855,0, 40 %) et 21 (527,2, 20 %).
+Bruit : le niveau 27 donnait 1106,1 (50 %) avec le même code et les mêmes graines lors de l'essai sur
+21/27/28 — un essai proche de 60 s CPU bascule d'un côté ou de l'autre.

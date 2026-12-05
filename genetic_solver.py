@@ -22,8 +22,9 @@ DISTANCE_MODE = __import__('os').environ.get('GA_DISTANCE_MODE', 'manhattan')
 TIMEOUT_PENALTY = __import__('os').environ.get('GA_TIMEOUT_PENALTY', '1') == '1'
 # M5: simulation report cache (reports without path_history, ~1 KB each); cleared past this size.
 CACHE_MAX_ENTRIES = 200_000
-# Mutation operator: 'one' (original: one gene, uniform tile), 'pergene', 'local' (experiments).
-MUTATION_MODE = __import__('os').environ.get('GA_MUTATION_MODE', 'one')
+# Mutation operator: 'local' (M6, default: one gene; half the time to a tile within 2 moves), 'one'
+# (original: one gene, uniform tile), 'pergene' (experiment).
+MUTATION_MODE = __import__('os').environ.get('GA_MUTATION_MODE', 'local')
 GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
 
 DEFAULT_GS_CFG = {
