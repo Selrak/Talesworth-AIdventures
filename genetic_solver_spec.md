@@ -708,5 +708,38 @@ Remesure à 30 essais (`bench_results/m10_t30.json`, `exp_m11_pop100_t30.json`) 
 | M10, population 200 | **24/27** | 21 (17 % d'échecs), 27 (39,6 s), 28 (55,4 s) | 67,3 |
 | Population 100 | 24/27 | 27 (13 % d'échecs), 21 (47,0 s), 29 (30,7 s) | 115,0 |
 
-Égalité sur la cible principale : population 200 conservée. **Référence actuelle : M10 à 30 essais,
-24/27, moyenne 67,3, pire cas en générations niveau 27 (501,1, σ 481,1, 3 % d'échecs).**
+Égalité sur la cible principale : population 200 conservée. La version de référence reste **M10**
+(benchmark à 10 essais affiché sur la page) ; la mesure à 30 essais du même code sert de contrôle
+pour comparer les essais suivants.
+
+### M11 — derniers essais (30 essais par niveau) : non concluants, M10 reste la version finale
+
+Criblage sur 21, 27, 28 (référence M10 à 30 essais : 21 à 17 % d'échecs, 27 à 39,6 s, 28 à 55,4 s) :
+
+| Variante | 21 | 27 | 28 |
+|---|---|---|---|
+| Enfants en double remplacés par des mutants | 23 % d'échecs | 47,4 s | 37,4 s |
+| Tournoi de 3 au lieu de 5 (§6) | 20 % d'échecs | 16,2 s | 23 % d'échecs |
+| Mutation locale 3 fois sur 4 au lieu de 1 sur 2 (§9) | 23 % d'échecs | 19,9 s | 32,5 s |
+
+Mutation locale 0,75 sur tous les niveaux, deux jeux de 30 graines : 25/27 puis 24/27 niveaux dans
+la cible (M10 : 24/27 et 24/27) ; essais sous 25 s CPU 781 + 785 contre 782 + 776 sur 2 × 810. Le
+niveau 27 entre dans la cible les deux fois (20,9 et 23,6 s contre 39,6 et 34,3 s) et le 28
+s'améliore (33,4 et 38,6 s contre 55,4 et 43,6 s), mais le 29 se dégrade (23,1 et 26,0 s contre
+17,6 et 12,8 s) et la moyenne monte (78,2 et 81,5 contre 67,3 et 69,1). La difficulté se déplace
+plus qu'elle ne baisse : non concluant, non adopté (`GA_LOCAL_PROB`, `GA_DEDUP`,
+`GA_TOURNAMENT_SIZE=3` pour réessayer).
+
+## Bilan
+
+| Version | Niveaux dans la cible | Moyenne (gén.) | Pire cas en générations |
+|---|---|---|---|
+| R0, sans limite de temps | 18/27 | 118,5 | 28 : 1407,5 (σ 924,7), 60 % d'échecs |
+| R0, règle des 60 s | 18/27 | 283,8 | 27 : 2000, 100 % d'échecs |
+| **M10** (10 essais) | **26/27** | **53,3** | 27 : 435,2 (σ 277,2), 0 % d'échecs |
+| M10 (30 essais, deux jeux de graines) | 24/27 | 67,3 / 69,1 | 21 : 457,6 (σ 707,9), 17 % d'échecs |
+
+Ce qui a compté : les gains de coût (M1, M3, M5, M9, M10 : chaque génération ~10× moins chère que
+dans R0) et deux changements d'algorithme (M6 mutation locale, M7 redémarrage complet). Restent
+au-dessus de 5 s dans le GUI, en mesure sévère : niveau 21 (~10 s, et quelques essais au-delà de la
+minute), 27 (~7-8 s), 28 (~9-11 s).

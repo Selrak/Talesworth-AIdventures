@@ -32,6 +32,9 @@ RESTART_AFTER = int(__import__('os').environ.get('GA_RESTART_AFTER', 120))
 # or 'mixed' = one of the two at random for each child).
 ORDER_GENES = __import__('os').environ.get('GA_ORDER_GENES', '0') == '1'
 CROSSOVER_MODE = __import__('os').environ.get('GA_CROSSOVER', 'uniform')
+# M11 (experiments): replace duplicate children, share of local moves in local mutation.
+DEDUP_CHILDREN = __import__('os').environ.get('GA_DEDUP', '0') == '1'
+LOCAL_PROB = float(__import__('os').environ.get('GA_LOCAL_PROB', 0.5))
 GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
 
 DEFAULT_GS_CFG = {
@@ -344,10 +347,19 @@ class GeneticSolver:
                         random_fill_count = self.POPULATION_SIZE - len(next_gen)
                         next_gen.extend(self._init_population(count=random_fill_count))
                     else:
+                        seen = {_genome_key(g) for g in next_gen} if DEDUP_CHILDREN else None
                         while len(next_gen) < self.POPULATION_SIZE:
                             parent_a = self._tournament_select(results)
                             parent_b = self._tournament_select(results)
                             child = self._mutate(self._crossover(parent_a, parent_b))
+                            if seen is not None:
+                                # M11 (experiment): a duplicate child wastes a population slot; mutate it
+                                # again (a few tries) until it is new.
+                                tries = 0
+                                while _genome_key(child) in seen and tries < 5:
+                                    child = self._force_mutate(child)
+                                    tries += 1
+                                seen.add(_genome_key(child))
                             next_gen.append(child)
                         
                     population = next_gen
@@ -455,6 +467,15 @@ class GeneticSolver:
                 child.append(dict(parent_b[i]))
         return child
 
+    def _force_mutate(self, genome):
+        """Mutation applied with probability 1 (used to make a duplicate child new)."""
+        saved = self.current_mutation_rate
+        self.current_mutation_rate = 1.0
+        try:
+            return self._mutate(genome)
+        finally:
+            self.current_mutation_rate = saved
+
     def _mutate(self, genome):
         new_genome = _copy_genome(genome)
         if MUTATION_MODE == 'pergene':
@@ -469,7 +490,7 @@ class GeneticSolver:
             if self.walkable_tiles:
                 gene = new_genome[gene_idx]
                 near = self._nearby_tiles.get((gene['r'], gene['c'])) if MUTATION_MODE == 'local' else None
-                if near and random.random() < 0.5:
+                if near and random.random() < LOCAL_PROB:
                     # Experiment: half of the mutations move the item to a tile within 2 moves.
                     new_r, new_c = random.choice(near)
                 else:
