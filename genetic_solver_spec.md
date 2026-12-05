@@ -151,7 +151,8 @@ génomes sont copiés gène par gène (`dict(g)`) au lieu de `copy.deepcopy`.
 - Les bonus d'événements (ogres tués, dalles, leviers) récompensent les étapes intermédiaires des
   puzzles à mécanismes *(hypothèse)*.
 - La pénalité de timeout évite de récompenser les boucles infinies, qui « explorent » beaucoup et
-  accumulent des événements *(hypothèse)*.
+  accumulent des événements. Confirmé par M4 (pénalité retirée) : tout empire aux niveaux 21, 27 et
+  28 (échecs 50→60 %, 70→90 %, 70→90 %), alors même que M1 coupe déjà les boucles au premier cycle.
 - Distance et exploration donnent un gradient quand aucun jalon n'est atteint *(hypothèse)*.
 
 **3. Risques / prix.**
@@ -206,8 +207,10 @@ suivante.
 **2. Justification.** Le meilleur ne peut pas être perdu ; progression monotone du meilleur
 (au bruit de la nouveauté près) *(hypothèse)*.
 
-**3. Risques / prix.** Les élites sont réévaluées chaque génération (simulation à nouveau payée
-alors que le moteur est déterministe) : 7/200 = 3,5 % de calcul gaspillé *(hypothèse)*.
+**3. Risques / prix.** Les élites étaient réévaluées chaque génération (simulation à nouveau payée
+alors que le moteur est déterministe). Supprimé par M5 (cache), qui évite aussi de resimuler les
+enfants identiques à un parent : le gaspillage dépassait les 3,5 % supposés (CPU −13 % au niveau 21,
+−11 % au niveau 27).
 
 ## 8. Croisement
 
@@ -456,3 +459,46 @@ code conservé, désactivé par défaut (`GA_DISTANCE_MODE=bfs` pour l'activer).
 Moyenne **262,7 → 169,2** générations. Pire cas : **niveau 27 « Boulders Care
 Nothing For Loot », 1466,9 générations (σ 858,6), 70 % d'échecs**. Suivent le 28 (1420,7, 70 %) et le 21
 (1063,5, 50 %).
+
+### M4 — timeout traité comme une mort ordinaire (§4) : testé, rejeté
+
+Retirer la pénalité de −10 000 et rendre aux timeouts leurs bonus d'événements et de distance.
+Hypothèse : au niveau 27, la boucle d'attente (Questy tourne près de la clé jusqu'à ce que le rocher
+actionne le levier) est une étape indispensable, mais elle est pénalisée comme timeout tant que la
+porte ne s'ouvre pas. Mesure (`bench_results/exp_m4.json`, niveaux 21, 27, 28, 10 essais, 60 s CPU) :
+
+| Niv. | M3 | M4 |
+|---:|---|---|
+| 21 | 1063,5 (50 % d'échecs) | 1259,4 (60 %) |
+| 27 | 1466,9 (70 %) | 1812,7 (90 %) |
+| 28 | 1420,7 (70 %) | 1804,4 (90 %) |
+
+Rejeté : la pénalité est utile (voir §4). Code conservé, désactivé (`GA_TIMEOUT_PENALTY=0` pour tester).
+
+### M5 — cache des simulations (§3, §7)
+
+Pendant un run, chaque génome déjà simulé (clé : liste de ses `(type, r, c)`) réutilise son rapport ;
+seuls les génomes nouveaux sont simulés (et seuls eux comptent dans « simulations »). Le cache garde
+les rapports sans `path_history` (sauf avec M2) et se vide au-delà de 200 000 entrées. Le moteur
+étant déterministe et la nouveauté calculée sur le rapport, le comportement est identique.
+
+Mesure (`bench_results/m5_cache_worst3.json`, niveaux 21, 27, 28, 10 essais, 60 s CPU) : générations
+identiques sur les 11 essais comparables à M3 ; CPU moyen par essai 52,8 → 45,5 s (21),
+57,3 → 50,9 s (27), 45,9 → 44,9 s (28) ; niveau 21 : 1063,5 → **887,1** générations (50 → 40 %
+d'échecs) ; 27 et 28 inchangés (1466,9 et 1420,7). Sur les autres niveaux, le comportement est
+identique par construction (contrôle : niveau 12, essais 0-2 identiques).
+
+Nouvelle moyenne estimée (M3 avec le niveau 21 de M5) : **162,7** ; pire cas inchangé : **niveau 27,
+1466,9 générations (σ 858,6), 70 % d'échecs**.
+
+### Essais d'opérateurs de mutation (§9), niveaux 21, 27, 28 avec M5
+
+| Niv. | M5 (un gène, case uniforme) | Gène par gène (p = taux/2 chacun) | Locale (50 % vers une case à ≤ 2 pas) |
+|---:|---|---|---|
+| 21 | 887,1 (40 %) | 2000 (100 %) | **700,1 (30 %)** |
+| 27 | 1466,9 (70 %) | 990,0 (40 %) | **1106,1 (50 %)** |
+| 28 | 1420,7 (70 %) | 849,5 (40 %) | **855,0 (40 %)** |
+
+La mutation gène par gène aide 27 et 28 mais détruit le 21 (10 sacs : ~1,75 gène muté par enfant
+casse les combinaisons). La mutation locale améliore les trois : candidate M6, à valider sur tous les
+niveaux.

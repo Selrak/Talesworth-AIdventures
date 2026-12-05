@@ -18,6 +18,12 @@ LOG_FILE_PATH = Path(__file__).with_name("genetic_solver_last_run.log")
 DISTANCE_WEIGHT = int(__import__('os').environ.get('GA_DISTANCE_WEIGHT', 5))
 # 'manhattan' (original: final Manhattan distance, not for timeouts) or 'bfs' (M2, experimental).
 DISTANCE_MODE = __import__('os').environ.get('GA_DISTANCE_MODE', 'manhattan')
+# Original behaviour: a timeout gets -10000 and no event / distance rewards (M4 turns it off).
+TIMEOUT_PENALTY = __import__('os').environ.get('GA_TIMEOUT_PENALTY', '1') == '1'
+# M5: simulation report cache (reports without path_history, ~1 KB each); cleared past this size.
+CACHE_MAX_ENTRIES = 200_000
+# Mutation operator: 'one' (original: one gene, uniform tile), 'pergene', 'local' (experiments).
+MUTATION_MODE = __import__('os').environ.get('GA_MUTATION_MODE', 'one')
 GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
 
 DEFAULT_GS_CFG = {
@@ -63,6 +69,9 @@ def load_ga_config():
         cfg["max_mutation_rate"] = cfg["base_mutation_rate"]
 
     return cfg
+
+def _genome_key(genome):
+    return tuple((g['type'], g['r'], g['c']) for g in genome)
 
 def _copy_genome(genome):
     """Genes are flat dicts of str/int: copying each dict is a full deep copy (M3, faster)."""
@@ -110,6 +119,8 @@ class GeneticSolver:
             self.inventory.append('GATE')
             
         self.walkable_tiles = self._get_walkable_tiles()
+        self._nearby_tiles = {t: [u for u in self.walkable_tiles if 0 < abs(u[0] - t[0]) + abs(u[1] - t[1]) <= 2]
+                              for t in self.walkable_tiles}
         self.exit_tile = self.level_data.next_map_tile
         self.has_gem = bool(self.level_data.gems) 
         self.progress_callback = progress_callback
@@ -162,13 +173,28 @@ class GeneticSolver:
 
             log_and_print(f"--- Starting Genetic Solver (Trap Puzzle Mode: {self.is_trap_puzzle}) ---")
 
+            report_cache = {}
             with (multiprocessing.Pool() if parallel else contextlib.nullcontext()) as pool:
                 map_fn = pool.map if parallel else (lambda f, xs: [f(x) for x in xs])
                 for generation in range(self.GENERATIONS):
                     # 1. Evaluate Fitness
-                    work_args = [(self.engine_class, self.level_data, genome, self.verbose) for genome in population]
-                    reports = map_fn(evaluate_genome_worker, work_args)
+                    # M5: the engine is deterministic, so a genome already simulated in this run (elites,
+                    # children identical to a parent, duplicates) reuses its report instead.
+                    keys = [_genome_key(g) for g in population]
+                    todo = {}
+                    for key, genome in zip(keys, population):
+                        if key not in report_cache and key not in todo:
+                            todo[key] = genome
+                    work_args = [(self.engine_class, self.level_data, genome, self.verbose) for genome in todo.values()]
+                    if work_args:
+                        for key, report in zip(todo, map_fn(evaluate_genome_worker, work_args)):
+                            if DISTANCE_MODE != 'bfs':
+                                report = {k: v for k, v in report.items() if k != 'path_history'}
+                            report_cache[key] = report
+                    reports = [report_cache[key] for key in keys]
                     self.evaluations += len(work_args)
+                    if len(report_cache) > CACHE_MAX_ENTRIES:
+                        report_cache.clear()
 
                     # 2. Calculate Fitness & Novelty
                     results = []
@@ -268,6 +294,10 @@ class GeneticSolver:
         score = 0.0
         
         is_timeout = report.get('cause_of_death') and "Exceeded" in report['cause_of_death']
+        if not TIMEOUT_PENALTY:
+            # M4: since M1 cuts a loop at its first repetition and event bonuses are capped, a loop can
+            # no longer farm rewards; score a timeout like any other death.
+            is_timeout = False
 
         # --- TIER 1: SUCCESS ---
         if report['success']:
@@ -357,11 +387,23 @@ class GeneticSolver:
 
     def _mutate(self, genome):
         new_genome = _copy_genome(genome)
+        if MUTATION_MODE == 'pergene':
+            # Experiment: every gene mutates independently with probability rate / 2.
+            for gene in new_genome:
+                if self.walkable_tiles and random.random() < self.current_mutation_rate / 2:
+                    gene['r'], gene['c'] = random.choice(self.walkable_tiles)
+            return new_genome
         if random.random() < self.current_mutation_rate:
             if not new_genome: return new_genome
             gene_idx = random.randrange(len(new_genome))
             if self.walkable_tiles:
-                new_r, new_c = random.choice(self.walkable_tiles)
+                gene = new_genome[gene_idx]
+                near = self._nearby_tiles.get((gene['r'], gene['c'])) if MUTATION_MODE == 'local' else None
+                if near and random.random() < 0.5:
+                    # Experiment: half of the mutations move the item to a tile within 2 moves.
+                    new_r, new_c = random.choice(near)
+                else:
+                    new_r, new_c = random.choice(self.walkable_tiles)
                 new_genome[gene_idx]['r'] = new_r
                 new_genome[gene_idx]['c'] = new_c
         return new_genome
