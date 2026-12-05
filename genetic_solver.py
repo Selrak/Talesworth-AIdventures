@@ -4,6 +4,7 @@ import copy
 import threading
 import multiprocessing
 import json
+import os
 import time
 import statistics
 import re
@@ -25,6 +26,8 @@ CACHE_MAX_ENTRIES = 200_000
 # Mutation operator: 'local' (M6, default: one gene; half the time to a tile within 2 moves), 'one'
 # (original: one gene, uniform tile), 'pergene' (experiment).
 MUTATION_MODE = __import__('os').environ.get('GA_MUTATION_MODE', 'local')
+# M7 (experiment): full restart after this many generations without improvement (0 = never).
+RESTART_AFTER = int(__import__('os').environ.get('GA_RESTART_AFTER', 0))
 GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
 
 DEFAULT_GS_CFG = {
@@ -58,6 +61,11 @@ def load_ga_config():
             data = {}
 
     cfg = {**DEFAULT_GS_CFG, **{k: data[k] for k in DEFAULT_GS_CFG.keys() if k in data}}
+    # Experiments: GA_POPULATION_SIZE=..., GA_BASE_MUTATION_RATE=... etc. override the JSON.
+    for k in DEFAULT_GS_CFG:
+        env = os.environ.get('GA_' + k.upper())
+        if env is not None:
+            cfg[k] = float(env) if '.' in env else int(env)
 
     cfg["population_size"]    = _as_int("population_size", cfg["population_size"], lo=2)
     cfg["generations"]        = _as_int("generations", cfg["generations"], lo=1)
@@ -161,6 +169,7 @@ class GeneticSolver:
         
         cataclysm_count = 0
         stagnation_counter = 0
+        since_improvement = 0
         last_best_fitness = -float('inf')
 
         if parallel and multiprocessing.current_process().daemon:
@@ -219,10 +228,23 @@ class GeneticSolver:
                     # 3. Adaptive Mutation & Cataclysm Logic
                     if current_best_fitness > last_best_fitness:
                         stagnation_counter = 0
+                        since_improvement = 0
                         last_best_fitness = current_best_fitness
                         self.current_mutation_rate = self.BASE_MUTATION_RATE
                     else:
                         stagnation_counter += 1
+                        since_improvement += 1
+
+                    # M7 (experiment): after RESTART_AFTER generations without improvement, start over from
+                    # a fully random population (elites included): successful runs are short, and a stuck
+                    # population keeps returning to its elites after each cataclysm.
+                    is_restart = bool(RESTART_AFTER) and since_improvement >= RESTART_AFTER
+                    if is_restart:
+                        log_and_print(f"  [Restart] {since_improvement} generations without improvement.")
+                        since_improvement = 0
+                        stagnation_counter = 0
+                        last_best_fitness = -float('inf')
+                        self.current_mutation_rate = self.BASE_MUTATION_RATE
                     
                     # Cataclysm logic
                     is_cataclysm = False
@@ -274,8 +296,10 @@ class GeneticSolver:
                     
                     # 4. Reproduction
                     next_gen = [_copy_genome(g) for f, g, r in results[:self.ELITISM_COUNT]]
-                    
-                    if is_cataclysm:
+
+                    if is_restart:
+                        next_gen = self._init_population()
+                    elif is_cataclysm:
                         random_fill_count = self.POPULATION_SIZE - len(next_gen)
                         next_gen.extend(self._init_population(count=random_fill_count))
                     else:

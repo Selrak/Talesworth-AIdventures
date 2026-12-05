@@ -1,0 +1,303 @@
+<title>Talesworth GA Progress</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: KPI header, one wide strip plot (27 level columns, log scale) with a target line, transport, history charts. */
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #18202b; --ink-2: #4a5566; --ink-3: #7c8798;
+  --grid: #e3e7ee; --dot: #2f6fd6; --band: rgba(47,111,214,.13); --mean: #18202b;
+  --fail: #c8372d; --ok: #1f8a4c; --accent: #2f6fd6; --target: #c27a00;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f1319; --panel: #161c25; --ink: #e8edf4; --ink-2: #aab4c3; --ink-3: #7a8597;
+  --grid: #263040; --dot: #6aa2ff; --band: rgba(106,162,255,.16); --mean: #e8edf4;
+  --fail: #ff6b5e; --ok: #4cc27f; --accent: #6aa2ff; --target: #f0b23c; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f1319; --panel: #161c25; --ink: #e8edf4; --ink-2: #aab4c3; --ink-3: #7a8597;
+  --grid: #263040; --dot: #6aa2ff; --band: rgba(106,162,255,.16); --mean: #e8edf4;
+  --fail: #ff6b5e; --ok: #4cc27f; --accent: #6aa2ff; --target: #f0b23c; color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 28px 40px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 18px; }
+h1 { font-size: 1.45rem; font-weight: 600; margin: 0; text-wrap: balance; }
+h2 { font-size: .95rem; font-weight: 600; margin: 0 0 8px; }
+.sub { color: var(--ink-2); margin: 4px 0 0; max-width: 75ch; line-height: 1.5; }
+.panel { background: var(--panel); border: 1px solid var(--grid); border-radius: 10px; padding: 16px; min-width: 0; }
+.head { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: flex-start; justify-content: space-between; }
+.vname { font-size: 1.15rem; font-weight: 600; }
+.vname .tag { font-family: var(--mono); color: var(--accent); margin-right: 8px; }
+.note { color: var(--ink-2); font-size: .9rem; margin-top: 2px; max-width: 60ch; }
+.kpis { display: flex; gap: 22px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.kpi .v { font-family: var(--mono); font-size: 1.15rem; font-weight: 500; }
+.kpi.main .v { font-size: 1.6rem; }
+.kpi .l { color: var(--ink-3); font-size: .74rem; text-transform: uppercase; letter-spacing: .06em; }
+.misses { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--ink-2); font-size: .85rem; }
+.chip { font-family: var(--mono); font-size: .78rem; border: 1px solid var(--fail); color: var(--fail); border-radius: 999px; padding: 1px 8px; }
+.chip.okc { border-color: var(--ok); color: var(--ok); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 14px 0 6px; }
+.seg { display: inline-flex; border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--panel); }
+.chart { overflow-x: auto; }
+svg text { fill: var(--ink-2); font-family: var(--mono); font-size: 11px; }
+.gridline { stroke: var(--grid); stroke-width: 1; }
+.targetline { stroke: var(--target); stroke-width: 1.6; stroke-dasharray: 6 4; }
+svg text.targetlab { fill: var(--target); font-weight: 500; }
+.dot { fill: var(--dot); stroke: var(--panel); stroke-width: 1.2; }
+.fail { stroke: var(--fail); stroke-width: 2.2; stroke-linecap: round; fill: none; }
+.band { fill: var(--band); }
+.meanline { stroke: var(--mean); stroke-width: 2.4; stroke-linecap: round; }
+.p90 { stroke-width: 3; stroke-linecap: round; }
+.transport { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+button { font: 500 .9rem var(--sans); color: var(--ink); background: var(--panel); border: 1px solid var(--grid);
+  border-radius: 8px; padding: 7px 14px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.steps { display: flex; flex-wrap: wrap; gap: 6px; }
+.steps button { font-family: var(--mono); font-size: .8rem; padding: 5px 10px; }
+.steps button[aria-pressed="true"] { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--ink-2); font-size: .85rem; align-items: center; }
+.legend svg { vertical-align: middle; margin-right: 6px; }
+.hist { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
+.tip { position: fixed; pointer-events: none; background: var(--panel); color: var(--ink); border: 1px solid var(--grid);
+  border-radius: 8px; padding: 8px 10px; font-size: .82rem; box-shadow: 0 6px 20px rgba(0,0,0,.12); line-height: 1.45;
+  font-variant-numeric: tabular-nums; max-width: 280px; }
+details summary { cursor: pointer; color: var(--ink-2); }
+table { border-collapse: collapse; font-size: .82rem; font-variant-numeric: tabular-nums; width: 100%; }
+th, td { padding: 4px 8px; border-bottom: 1px solid var(--grid); text-align: right; white-space: nowrap; }
+th:nth-child(2), td:nth-child(2) { text-align: left; }
+th { color: var(--ink-3); font-weight: 500; }
+td.miss { color: var(--fail); }
+.tablewrap { overflow-x: auto; margin-top: 10px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Solveur génétique de Talesworth : temps d'attente par niveau, commit après commit</h1>
+    <p class="sub">Cible : pour chaque niveau, au moins 9 essais sur 10 terminés en moins de 5 s dans le GUI. Chaque point est un essai (10 par niveau, graines fixes) ;
+      le temps est le temps CPU du benchmark × 0,2, le rapport mesuré avec le GUI sur 10 cœurs. Une croix rouge est un essai qui échoue.</p>
+  </header>
+
+  <section class="panel">
+    <div class="head">
+      <div><div class="vname"><span class="tag" id="vtag"></span><span id="vlong"></span></div><div class="note" id="vnote"></div></div>
+      <div class="kpis">
+        <div class="kpi main"><div class="v" id="ktarget"></div><div class="l">Niveaux dans la cible</div></div>
+        <div class="kpi"><div class="v" id="kmean"></div><div class="l">Moyenne (générations)</div></div>
+        <div class="kpi"><div class="v" id="kfail"></div><div class="l">Essais en échec</div></div>
+      </div>
+    </div>
+    <div class="misses" id="misses"></div>
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Mesure affichée">
+        <button type="button" id="mTime" aria-pressed="true">Temps dans le GUI</button>
+        <button type="button" id="mGen" aria-pressed="false">Générations</button>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="chart"><svg id="strip" role="img" aria-label="Résultat par essai et par niveau"></svg></div>
+  </section>
+
+  <section class="panel transport">
+    <button id="play" type="button">Lecture</button>
+    <button id="prev" type="button" aria-label="Version précédente">◀</button>
+    <button id="next" type="button" aria-label="Version suivante">▶</button>
+    <div class="steps" id="steps" role="group" aria-label="Versions"></div>
+  </section>
+
+  <section class="panel">
+    <div class="hist">
+      <div><h2>Niveaux dans la cible (sur 27)</h2><div class="chart"><svg id="sparkT" role="img" aria-label="Niveaux dans la cible par version"></svg></div></div>
+      <div><h2>Moyenne des niveaux, en générations</h2><div class="chart"><svg id="sparkG" role="img" aria-label="Moyenne en générations par version"></svg></div></div>
+    </div>
+    <details><summary>Tableau par niveau : seuil des 9 essais sur 10, en secondes dans le GUI</summary><div class="tablewrap"><table id="table"></table></div></details>
+  </section>
+</div>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+const DATA = __DATA__;
+const NS = 'http://www.w3.org/2000/svg';
+const levels = DATA.levels, V = DATA.versions, TARGET = DATA.target;
+const W = 1120, H = 420, M = {l: 52, r: 14, t: 16, b: 34};
+const colW = (W - M.l - M.r) / levels.length;
+const fmt = (n, d = 1) => n.toLocaleString('fr-FR', {minimumFractionDigits: d, maximumFractionDigits: d});
+const fmtS = s => s == null ? 'échec' : (s < 1 ? fmt(s, 2) : fmt(s, 1)) + ' s';
+const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent && parent.appendChild(e); return e; };
+const xc = l => M.l + (levels.indexOf(l) + 0.5) * colW;
+const jitter = t => ((t * 0.61803) % 1 - 0.5) * colW * 0.62;
+
+// Two measures share one strip plot. Time: GUI seconds, log 0.01 .. 20 s, failures pinned at the top.
+const MODES = {
+  time: { lo: 0.01, hi: 20, ticks: [0.01, 0.1, 1, 5, 10], val: p => p[3] ? p[4] : 20, label: 's (GUI)' },
+  gen: { lo: 1, hi: 2000, ticks: [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000], val: p => p[2], label: 'générations' },
+};
+let mode = 'time';
+const yOf = (m, v) => { const {lo, hi} = MODES[m]; const c = Math.max(lo, Math.min(hi, v));
+  return M.t + (1 - (Math.log10(c) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo))) * (H - M.t - M.b); };
+
+const svg = document.getElementById('strip');
+svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.style.minWidth = '760px'; svg.style.width = '100%';
+const axis = el('g', {}, svg);
+levels.forEach(l => { el('text', {x: xc(l), y: H - M.b + 18, 'text-anchor': 'middle'}, svg).textContent = l; });
+el('text', {x: M.l, y: H - 4}, svg).textContent = 'niveau';
+const bands = {}, means = {}, p90s = {};
+levels.forEach(l => { bands[l] = el('rect', {x: xc(l) - colW * 0.42, width: colW * 0.84, y: 0, height: 0, class: 'band', rx: 3}, svg); });
+const marks = {};
+V[V.length - 1].points.forEach(([l, t]) => {
+  const g = el('g', {}, svg);
+  const c = el('circle', {r: 4, class: 'dot'}, g);
+  const x = el('path', {d: 'M-4 -4L4 4M4 -4L-4 4', class: 'fail'}, g);
+  g.style.transition = 'transform .7s cubic-bezier(.4,0,.2,1)';
+  g.dataset.key = l + ':' + t;
+  marks[l + ':' + t] = {g, c, x, l, t};
+});
+levels.forEach(l => {
+  means[l] = el('line', {x1: xc(l) - colW * 0.42, x2: xc(l) + colW * 0.42, class: 'meanline'}, svg);
+  p90s[l] = el('line', {x1: xc(l) - colW * 0.45, x2: xc(l) + colW * 0.45, class: 'p90'}, svg);
+});
+
+function drawAxis() {
+  axis.innerHTML = '';
+  for (const g of MODES[mode].ticks) {
+    el('line', {x1: M.l, x2: W - M.r, y1: yOf(mode, g), y2: yOf(mode, g), class: 'gridline'}, axis);
+    el('text', {x: M.l - 6, y: yOf(mode, g) + 4, 'text-anchor': 'end'}, axis).textContent = mode === 'time' ? (g < 1 ? fmt(g, 2) : g) + ' s' : g;
+  }
+  if (mode === 'time') {
+    el('line', {x1: M.l, x2: W - M.r, y1: yOf('time', TARGET), y2: yOf('time', TARGET), class: 'targetline'}, axis);
+    el('text', {x: W - M.r - 4, y: yOf('time', TARGET) - 6, 'text-anchor': 'end', class: 'targetlab'}, axis).textContent = 'cible : 5 s';
+    el('line', {x1: M.l, x2: W - M.r, y1: yOf('time', 20), y2: yOf('time', 20), class: 'gridline'}, axis);
+    el('text', {x: M.l - 6, y: yOf('time', 20) + 4, 'text-anchor': 'end', class: 'targetlab'}, axis).textContent = 'échec';
+  }
+  const lg = document.getElementById('legend');
+  lg.innerHTML = '<span><svg width="12" height="12"><circle cx="6" cy="6" r="4" class="dot"/></svg>essai résolu</span>' +
+    '<span><svg width="12" height="12"><path d="M2 2L10 10M10 2L2 10" class="fail"/></svg>essai en échec</span>' +
+    (mode === 'time'
+      ? '<span><svg width="18" height="12"><line x1="2" y1="6" x2="16" y2="6" class="p90" stroke="var(--ok)"/></svg>9 essais sur 10 sous ce temps</span>' +
+        '<span><svg width="18" height="12"><line x1="2" y1="6" x2="16" y2="6" class="p90" stroke="var(--fail)"/></svg>idem, hors cible</span>'
+      : '<span><svg width="18" height="12"><line x1="2" y1="6" x2="16" y2="6" class="meanline"/></svg>moyenne du niveau</span>' +
+        '<span><svg width="14" height="12"><rect x="1" y="1" width="12" height="10" class="band"/></svg>± 1 écart type</span>');
+}
+
+// Bands, means and P90 ticks are tweened by script (their attributes don't transition in CSS everywhere).
+let cur = {};
+function drawStats(v, dur) {
+  const target = {};
+  levels.forEach(l => {
+    const [m, s] = v.stats[l], p = v.p90[l];
+    target[l] = mode === 'gen'
+      ? {top: yOf('gen', m + s), bot: yOf('gen', Math.max(1, m - s)), mean: yOf('gen', m), p90: yOf('gen', m), showGen: 1}
+      : {top: 0, bot: 0, mean: yOf('time', 20), p90: yOf('time', p == null ? 20 : p), showGen: 0};
+    p90s[l].setAttribute('stroke', p != null && p <= TARGET ? 'var(--ok)' : 'var(--fail)');
+    means[l].style.display = bands[l].style.display = mode === 'gen' ? '' : 'none';
+    p90s[l].style.display = mode === 'time' ? '' : 'none';
+  });
+  const from = {...cur}, t0 = performance.now(), reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function frame(now) {
+    const k = reduce ? 1 : Math.min(1, (now - t0) / dur), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    levels.forEach(l => {
+      const a = from[l] || target[l], b = target[l], c = {};
+      for (const key of ['top', 'bot', 'mean', 'p90']) c[key] = a[key] + (b[key] - a[key]) * e;
+      bands[l].setAttribute('y', c.top); bands[l].setAttribute('height', Math.max(0, c.bot - c.top));
+      means[l].setAttribute('y1', c.mean); means[l].setAttribute('y2', c.mean);
+      p90s[l].setAttribute('y1', c.p90); p90s[l].setAttribute('y2', c.p90);
+      cur[l] = c;
+    });
+    if (k < 1) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+// History charts
+function spark(id, values, max, fmtV, goal) {
+  const sp = document.getElementById(id), SW = 560, SH = 150, SM = {l: 40, r: 24, t: 20, b: 26};
+  sp.setAttribute('viewBox', `0 0 ${SW} ${SH}`); sp.style.width = '100%';
+  const sx = i => SM.l + i * (SW - SM.l - SM.r) / Math.max(1, V.length - 1);
+  const sy = v => SM.t + (1 - v / max) * (SH - SM.t - SM.b);
+  for (const g of [0, max / 2, max]) {
+    el('line', {x1: SM.l, x2: SW - SM.r, y1: sy(g), y2: sy(g), class: 'gridline'}, sp);
+    el('text', {x: SM.l - 6, y: sy(g) + 4, 'text-anchor': 'end'}, sp).textContent = Math.round(g);
+  }
+  if (goal != null) el('line', {x1: SM.l, x2: SW - SM.r, y1: sy(goal), y2: sy(goal), class: 'targetline'}, sp);
+  el('polyline', {points: values.map((v, i) => sx(i) + ',' + sy(v)).join(' '), fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2}, sp);
+  return values.map((v, i) => {
+    el('text', {x: sx(i), y: SH - 6, 'text-anchor': 'middle'}, sp).textContent = V[i].short;
+    el('text', {x: sx(i), y: sy(v) - 9, 'text-anchor': 'middle'}, sp).textContent = fmtV(v);
+    return el('circle', {cx: sx(i), cy: sy(v), r: 4, fill: 'var(--panel)', stroke: 'var(--accent)', 'stroke-width': 2}, sp);
+  });
+}
+const dotsT = spark('sparkT', V.map(v => v.in_target), levels.length, v => v, levels.length);
+const dotsG = spark('sparkG', V.map(v => v.overall), Math.ceil(Math.max(...V.map(v => v.overall)) / 100) * 100, v => fmt(v), null);
+
+// Table view
+const tbl = document.getElementById('table');
+tbl.innerHTML = '<tr><th>Niv.</th><th>Nom</th>' + V.map(v => `<th>${v.short}</th>`).join('') + '</tr>' +
+  levels.map(l => `<tr><td>${l}</td><td>${DATA.names[l]}</td>` + V.map(v => { const p = v.p90[l];
+    return `<td class="${p != null && p <= TARGET ? '' : 'miss'}">${fmtS(p)}</td>`; }).join('') + '</tr>').join('') +
+  '<tr><th></th><th>Dans la cible</th>' + V.map(v => `<th>${v.in_target}/${levels.length}</th>`).join('') + '</tr>' +
+  '<tr><th></th><th>Moyenne (gén.)</th>' + V.map(v => `<th>${fmt(v.overall)}</th>`).join('') + '</tr>';
+
+// Version switching
+const stepsBox = document.getElementById('steps');
+const stepBtns = V.map((v, i) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = v.short; b.title = v.long;
+  b.onclick = () => { stop(); show(i); }; stepsBox.appendChild(b); return b; });
+let idx = V.length - 1;
+function show(i) {
+  idx = i; const v = V[i];
+  const byKey = {}; v.points.forEach(p => byKey[p[0] + ':' + p[1]] = p);
+  for (const k in marks) {
+    const m = marks[k], p = byKey[k]; if (!p) { m.g.style.display = 'none'; continue; }
+    m.g.style.display = '';
+    m.g.style.transform = `translate(${xc(m.l) + jitter(m.t)}px, ${yOf(mode, MODES[mode].val(p))}px)`;
+    m.c.style.display = p[3] ? '' : 'none'; m.x.style.display = p[3] ? 'none' : '';
+    m.p = p;
+  }
+  drawStats(v, 700);
+  document.getElementById('vtag').textContent = v.short;
+  document.getElementById('vlong').textContent = v.long;
+  document.getElementById('vnote').textContent = v.note + (v.cpu_note ? ' Temps réel (pas encore de mesure CPU), donc un peu pessimiste.' : '');
+  document.getElementById('ktarget').textContent = `${v.in_target} / ${levels.length}`;
+  document.getElementById('kmean').textContent = fmt(v.overall);
+  document.getElementById('kfail').textContent = Math.round(v.fails * 100) + ' %';
+  const miss = levels.filter(l => !(v.p90[l] != null && v.p90[l] <= TARGET));
+  document.getElementById('misses').innerHTML = miss.length
+    ? 'Hors cible : ' + miss.map(l => `<span class="chip" title="${DATA.names[l]}">niv. ${l} · ${fmtS(v.p90[l])}</span>`).join('')
+    : '<span class="chip okc">Tous les niveaux sont dans la cible</span>';
+  stepBtns.forEach((b, j) => b.setAttribute('aria-pressed', j === i));
+  [dotsT, dotsG].forEach(ds => ds.forEach((d, j) => { d.setAttribute('r', j === i ? 6 : 4); d.setAttribute('fill', j === i ? 'var(--accent)' : 'var(--panel)'); }));
+}
+function setMode(m) {
+  mode = m; document.getElementById('mTime').setAttribute('aria-pressed', m === 'time'); document.getElementById('mGen').setAttribute('aria-pressed', m === 'gen');
+  drawAxis(); show(idx);
+}
+document.getElementById('mTime').onclick = () => setMode('time');
+document.getElementById('mGen').onclick = () => setMode('gen');
+let timer = null;
+const playBtn = document.getElementById('play');
+function stop() { clearInterval(timer); timer = null; playBtn.textContent = 'Lecture'; }
+playBtn.onclick = () => {
+  if (timer) return stop();
+  if (idx === V.length - 1) show(0);
+  playBtn.textContent = 'Pause';
+  timer = setInterval(() => { if (idx >= V.length - 1) return stop(); show(idx + 1); }, 1200);
+};
+document.getElementById('prev').onclick = () => { stop(); show(Math.max(0, idx - 1)); };
+document.getElementById('next').onclick = () => { stop(); show(Math.min(V.length - 1, idx + 1)); };
+
+const tip = document.getElementById('tip');
+svg.addEventListener('pointermove', e => {
+  const g = e.target.closest('g[data-key]'); if (!g) { tip.hidden = true; return; }
+  const m = marks[g.dataset.key], p = m.p, v = V[idx];
+  tip.innerHTML = `<b>Niveau ${m.l}</b> · ${DATA.names[m.l]}<br>Essai ${m.t} : ` +
+    (p[3] ? `${fmtS(p[4])} dans le GUI, ${p[2]} générations` : 'échec') +
+    `<br>9 essais sur 10 sous : ${fmtS(v.p90[m.l])}`;
+  tip.hidden = false; tip.style.left = Math.min(innerWidth - 290, e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+});
+svg.addEventListener('pointerleave', () => tip.hidden = true);
+
+setMode('time');
+</script>

@@ -17,6 +17,7 @@ Usage:
     python bench_solver.py --compare bench_results/baseline.json
 """
 import argparse
+import math
 import contextlib
 import io
 import json
@@ -31,6 +32,8 @@ from pathlib import Path
 # 22/32 (rogue/thief not simulated). See flash_decompress/README.md.
 EXCLUDED_LEVELS = {19, 22, 25, 30, 32, 33}
 RESULTS_DIR = Path(__file__).with_name("bench_results")
+# 5 s in the GUI (pool on 10 cores) ~ 25 s of single-core CPU in this benchmark (measured ratio 0.15-0.27).
+TARGET_CPU = 25.0
 
 
 def level_name(n):
@@ -67,6 +70,12 @@ def run_trial(level_num, trial, max_gens, time_limit):
     }
 
 
+def p90(values):
+    """Smallest value v such that at least 90% of the values are <= v (inf if none)."""
+    vals = sorted(values)
+    return vals[max(0, math.ceil(0.9 * len(vals)) - 1)]
+
+
 def summarize(results):
     by_level = {}
     for r in results:
@@ -81,20 +90,27 @@ def summarize(results):
             'mean_evals': statistics.mean(r['evaluations'] for r in rs),
             'mean_time': statistics.mean(r['time'] for r in rs),
             'mean_cpu': statistics.mean(r.get('cpu', r['time']) for r in rs),
+            # Main target: the CPU time under which at least 90% of the trials finish (failures = inf).
+            'p90_cpu': p90([r.get('cpu', r['time']) if r['solved'] else math.inf for r in rs]),
         })
     return rows
 
 
 def print_report(rows, previous=None):
     prev = {r['level']: r for r in previous} if previous else {}
-    print(f"{'lvl':>3} {'name':36} {'mean':>7} {'std':>7} {'max':>5} {'fail':>5} {'sims':>9} {'cpu':>7}"
+    print(f"{'lvl':>3} {'name':36} {'P90cpu':>7} {'mean':>7} {'std':>7} {'max':>5} {'fail':>5} {'sims':>9} {'cpu':>7}"
           + ("   Δmean" if prev else ""))
     for r in rows:
-        line = (f"{r['level']:>3} {r['name'][:36]:36} {r['mean']:7.1f} {r['std']:7.1f} {r['max']:5d} "
+        pc = r.get('p90_cpu', math.inf)
+        line = (f"{r['level']:>3} {r['name'][:36]:36} {('inf' if pc == math.inf else f'{pc:.1f}s'):>7}{' ' if pc <= TARGET_CPU else '!'}{r['mean']:7.1f} {r['std']:7.1f} {r['max']:5d} "
                 f"{r['fail_rate']:5.0%} {r['mean_evals']:9.0f} {r.get('mean_cpu', r['mean_time']):6.1f}s")
         if r['level'] in prev:
             line += f"  {r['mean'] - prev[r['level']]['mean']:+7.1f}"
         print(line)
+    ok = [r for r in rows if r.get('p90_cpu', math.inf) <= TARGET_CPU]
+    misses = sorted((r for r in rows if r.get('p90_cpu', math.inf) > TARGET_CPU), key=lambda r: -r.get('p90_cpu', math.inf))
+    print(f"\nTarget (90% of trials within {TARGET_CPU:.0f} s CPU ~ 5 s in the GUI): {len(ok)}/{len(rows)} levels; "
+          f"misses: {', '.join(str(r['level']) for r in misses) or 'none'}")
     overall = statistics.mean(r['mean'] for r in rows)
     worst = max(rows, key=lambda r: r['mean'])
     print(f"\nOverall mean of level means: {overall:.1f} generations "

@@ -23,6 +23,17 @@ Définitions utilisées par le benchmark :
   limite, puis recalculée avec la règle des 60 s à partir des temps enregistrés.
 - **Coût** : nombre de simulations (générations × population) et temps réel. Un gain en générations
   obtenu seulement en gonflant la population n'est pas accepté.
+- **Cible principale (à partir de M6)** : pour chaque niveau, au moins 9 essais sur 10 terminés en
+  moins de **5 s dans le GUI**. Le GUI répartit les simulations sur les 10 cœurs ; mesuré sur 10 essais
+  rejoués avec les mêmes graines (générations identiques), le temps GUI vaut 0,15 à 0,27 fois le temps
+  CPU mono-cœur du benchmark : on retient 0,2, soit **25 s CPU** dans le benchmark. Indicateur : le
+  9e essai le plus rapide sur 10 (un échec compte pour l'infini) ; on compte les niveaux sous 25 s.
+  La moyenne en générations reste un indicateur secondaire. Raison : le bouton du GUI doit répondre
+  vite pour la personne qui joue ; une moyenne mélange les niveaux et ne voit pas les longues attentes.
+- **Statistique** : les résultats sont bimodaux (un essai réussit vite ou jamais) et tronqués (échec
+  = plafond), donc moyenne et écart type sont dominés par le nombre d'échecs ; avec 10 essais, l'erreur
+  type d'une moyenne de niveau difficile est d'environ ±280 générations. On juge un progrès au nombre
+  d'essais sous le seuil plutôt qu'à des tests supposant des lois normales.
 
 ---
 
@@ -550,3 +561,18 @@ Moyenne **169,2 (M3) / 162,7 (M5 estimée) → 108,9**. Pire cas : **niveau 27 �
 Loot », 970,6 générations (σ 898,3), 40 % d'échecs** ; puis 28 (855,0, 40 %) et 21 (527,2, 20 %).
 Bruit : le niveau 27 donnait 1106,1 (50 %) avec le même code et les mêmes graines lors de l'essai sur
 21/27/28 — un essai proche de 60 s CPU bascule d'un côté ou de l'autre.
+
+Selon la cible principale : R0 18/27 niveaux, M1 18/27, M3 22/27, M5 22/27, **M6 24/27** (hors cible :
+21, 27, 28).
+
+### Essais après M6 (niveaux 21, 27, 28 puis complet)
+
+- Taux de mutation de base 0,5 et 0,7 (au lieu de 0,35) : moyennes sur 21/27/28 de 852,5 et 788,6
+  contre 784,3 pour M6 : pas de gain.
+- M7, redémarrage complet (élites comprises) après N générations sans progrès. Hypothèse : les
+  essais qui réussissent le font vite (niveau 28 : toujours en moins de 114 générations, 21 : moins de
+  271), les autres s'enlisent, et le cataclysme ne les sort pas de l'ornière puisque les élites
+  survivent. N = 60 sur 21/27/28 : 28 passe à 0 % d'échecs, 27 à 10 %, 21 inchangé (30 %). Benchmark
+  complet (`bench_results/m7_restart60.json`) : moyenne 108,9 → 79,0, mais **23/27** niveaux dans la
+  cible contre 24 : 28 entre (21,2 s), 29 sort (14,8 → 45,1 s) et 23 sort (24,7 → 30,8 s). Les
+  redémarrages coupent les niveaux qui progressent lentement mais régulièrement. Non adopté en l'état.
