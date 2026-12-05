@@ -5,7 +5,8 @@ evaluating its population serially), and reports per level: mean / std of genera
 solve, failure rate, mean simulations (generations x population) and mean wall time.
 
 A trial "solves" a level when the solver returns a winning genome (exit reached, and the gem
-collected when the level has one) within the time limit (default 60 s; 0 = none). A failure
+collected when the level has one) within the time limit (default 60 s of CPU time of the
+trial's process, so machine sleep and core contention do not count; 0 = none). A failure
 (generation cap or time limit) counts as GENERATIONS (the cap) in the mean.
 "generations" = number of generations evaluated (winning generation index + 1).
 
@@ -51,17 +52,18 @@ def run_trial(level_num, trial, max_gens, time_limit):
         solver = GeneticSolver(GameEngine, level_data)
         if max_gens:
             solver.GENERATIONS = max_gens
-        t0 = time.time()
+        t0, c0 = time.time(), time.process_time()
         genome, gen, cataclysms = solver.solve(log_file_path=os.devnull, parallel=False, quiet=True,
                                                time_limit=time_limit or None)
         elapsed = time.time() - t0
-    timed_out = bool(time_limit) and elapsed > time_limit
+        cpu = time.process_time() - c0
+    timed_out = bool(time_limit) and cpu > time_limit
     solved = genome is not None and gen < solver.GENERATIONS and not timed_out
     return {
         'level': level_num, 'trial': trial, 'seed': seed, 'solved': solved, 'timed_out': timed_out,
         'generations': gen + 1 if solved else solver.GENERATIONS,
         'evaluations': solver.evaluations, 'cataclysms': cataclysms,
-        'time': elapsed, 'population': solver.POPULATION_SIZE, 'cap': solver.GENERATIONS,
+        'time': elapsed, 'cpu': cpu, 'population': solver.POPULATION_SIZE, 'cap': solver.GENERATIONS,
     }
 
 
@@ -78,24 +80,25 @@ def summarize(results):
             'max': max(gens), 'fail_rate': sum(not r['solved'] for r in rs) / len(rs),
             'mean_evals': statistics.mean(r['evaluations'] for r in rs),
             'mean_time': statistics.mean(r['time'] for r in rs),
+            'mean_cpu': statistics.mean(r.get('cpu', r['time']) for r in rs),
         })
     return rows
 
 
 def print_report(rows, previous=None):
     prev = {r['level']: r for r in previous} if previous else {}
-    print(f"{'lvl':>3} {'name':36} {'mean':>7} {'std':>7} {'max':>5} {'fail':>5} {'sims':>9} {'time':>7}"
+    print(f"{'lvl':>3} {'name':36} {'mean':>7} {'std':>7} {'max':>5} {'fail':>5} {'sims':>9} {'cpu':>7}"
           + ("   Δmean" if prev else ""))
     for r in rows:
         line = (f"{r['level']:>3} {r['name'][:36]:36} {r['mean']:7.1f} {r['std']:7.1f} {r['max']:5d} "
-                f"{r['fail_rate']:5.0%} {r['mean_evals']:9.0f} {r['mean_time']:6.1f}s")
+                f"{r['fail_rate']:5.0%} {r['mean_evals']:9.0f} {r.get('mean_cpu', r['mean_time']):6.1f}s")
         if r['level'] in prev:
             line += f"  {r['mean'] - prev[r['level']]['mean']:+7.1f}"
         print(line)
     overall = statistics.mean(r['mean'] for r in rows)
     worst = max(rows, key=lambda r: r['mean'])
     print(f"\nOverall mean of level means: {overall:.1f} generations "
-          f"(sims {statistics.mean(r['mean_evals'] for r in rows):.0f}, time {statistics.mean(r['mean_time'] for r in rows):.1f}s)")
+          f"(sims {statistics.mean(r['mean_evals'] for r in rows):.0f}, cpu {statistics.mean(r.get('mean_cpu', r['mean_time']) for r in rows):.1f}s)")
     print(f"Worst: level {worst['level']} \"{worst['name']}\" {worst['mean']:.1f} gens (std {worst['std']:.1f}, "
           f"fail {worst['fail_rate']:.0%})")
     if prev:
@@ -124,7 +127,7 @@ def main():
     if previous:
         # Longest trials first (by previous mean time) so slow levels do not start last and
         # leave the other cores idle at the end of the run.
-        prev_time = {r['level']: r['mean_time'] for r in previous}
+        prev_time = {r['level']: r.get('mean_cpu', r['mean_time']) for r in previous}
         tasks.sort(key=lambda lt: -prev_time.get(lt[0], 0.0))
     print(f"{len(levels)} levels x {args.trials} trials = {len(tasks)} runs on {args.workers} workers, "
           f"time limit {args.time_limit or 'none'}s", flush=True)

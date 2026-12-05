@@ -13,6 +13,11 @@ from original_levels import ORIGINAL_LEVELS
 from pathlib import Path
 
 LOG_FILE_PATH = Path(__file__).with_name("genetic_solver_last_run.log")
+
+# Fitness points per move of corridor distance to the exit (M2; was 5 per Manhattan step).
+DISTANCE_WEIGHT = int(__import__('os').environ.get('GA_DISTANCE_WEIGHT', 5))
+# 'manhattan' (original: final Manhattan distance, not for timeouts) or 'bfs' (M2, experimental).
+DISTANCE_MODE = __import__('os').environ.get('GA_DISTANCE_MODE', 'manhattan')
 GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
 
 DEFAULT_GS_CFG = {
@@ -58,6 +63,10 @@ def load_ga_config():
         cfg["max_mutation_rate"] = cfg["base_mutation_rate"]
 
     return cfg
+
+def _copy_genome(genome):
+    """Genes are flat dicts of str/int: copying each dict is a full deep copy (M3, faster)."""
+    return [dict(g) for g in genome]
 
 def evaluate_genome_worker(args):
     """A wrapper to call the simulation for a single genome."""
@@ -108,6 +117,11 @@ class GeneticSolver:
         # Novelty Archive to prevent loops/repetitive strategies
         self.behavior_archive = set()
 
+        # M2: corridor distance to the exit (BFS on the static map, doors/gates/one-way gates
+        # considered open, pits not traversed) and its weight in the fitness.
+        self.exit_distance = self._compute_exit_distances()
+        self.DISTANCE_WEIGHT = DISTANCE_WEIGHT
+
     def stop(self):
         self._stop_event.set()
 
@@ -116,14 +130,15 @@ class GeneticSolver:
 
         generation < self.GENERATIONS means a winning genome was found at that generation index.
         parallel=False evaluates in-process (used by bench_solver.py, which parallelises trials instead).
-        time_limit (seconds): give up after this wall time, like reaching the generation cap.
+        time_limit (seconds): give up after this much CPU time of this process (not wall time, so
+        machine sleep and core contention do not count), like reaching the generation cap.
         After the run, self.evaluations holds the number of simulations performed.
         """
         if not quiet:
             print(f"--- Starting Genetic Solver ---")
             print(f"Inventory: {self.inventory}")
         self.evaluations = 0
-        start_time = time.time()
+        start_cpu = time.process_time()
         
         self._stop_event.clear()
         self.behavior_archive.clear()
@@ -226,12 +241,12 @@ class GeneticSolver:
                     if self._stop_event.is_set():
                         log_and_print(f"🛑 Solver stopped by user at Gen {generation}.")
                         break
-                    if time_limit is not None and time.time() - start_time > time_limit:
+                    if time_limit is not None and time.process_time() - start_cpu > time_limit:
                         log_and_print(f"⏱ Time limit of {time_limit}s reached at Gen {generation}.")
                         break
                     
                     # 4. Reproduction
-                    next_gen = [copy.deepcopy(g) for f, g, r in results[:self.ELITISM_COUNT]]
+                    next_gen = [_copy_genome(g) for f, g, r in results[:self.ELITISM_COUNT]]
                     
                     if is_cataclysm:
                         random_fill_count = self.POPULATION_SIZE - len(next_gen)
@@ -297,7 +312,13 @@ class GeneticSolver:
         used_items = report.get('items_triggered', 0)
         score -= (used_items * 50)
 
-        if not is_timeout:
+        if DISTANCE_MODE == 'bfs':
+            # M2: closest corridor distance to the exit reached during the run (timeouts included).
+            path = report.get('path_history') or []
+            far = len(self.exit_distance) + 1
+            dist = min((self.exit_distance.get(p, far) for p in path), default=far)
+            score += (100 - dist) * self.DISTANCE_WEIGHT
+        elif not is_timeout:
             dist = report.get('final_distance_to_exit', 100)
             score += (100 - dist) * 5
         
@@ -322,20 +343,20 @@ class GeneticSolver:
         winner = random.choices(ranked_population, k=self.TOURNAMENT_SIZE)
         winner.sort(key=lambda x: x[0], reverse=True) 
         genome_to_return = winner[0][1]
-        return copy.deepcopy(genome_to_return) if genome_to_return is not None else []
+        return _copy_genome(genome_to_return) if genome_to_return is not None else []
 
     def _crossover(self, parent_a, parent_b):
-        if not parent_a or not parent_b: return copy.deepcopy(parent_a)
+        if not parent_a or not parent_b: return _copy_genome(parent_a)
         child = []
         for i in range(len(self.inventory)):
             if random.random() < 0.5:
-                child.append(copy.deepcopy(parent_a[i]))
+                child.append(dict(parent_a[i]))
             else:
-                child.append(copy.deepcopy(parent_b[i]))
+                child.append(dict(parent_b[i]))
         return child
 
     def _mutate(self, genome):
-        new_genome = copy.deepcopy(genome)
+        new_genome = _copy_genome(genome)
         if random.random() < self.current_mutation_rate:
             if not new_genome: return new_genome
             gene_idx = random.randrange(len(new_genome))
@@ -344,6 +365,26 @@ class GeneticSolver:
                 new_genome[gene_idx]['r'] = new_r
                 new_genome[gene_idx]['c'] = new_c
         return new_genome
+
+    def _compute_exit_distances(self):
+        """BFS distance (in moves) from every reachable tile to the exit tile."""
+        from collections import deque
+        exit_tile = self.level_data.next_map_tile
+        if exit_tile is None:
+            return {}
+        dist = {exit_tile: 0}
+        queue = deque([exit_tile])
+        while queue:
+            r, c = queue.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = r + dr, c + dc
+                tile = self.level_data.get_tile(nr, nc)
+                if tile is None or (nr, nc) in dist or tile.tile_type == 'unwalkable':
+                    continue
+                dist[(nr, nc)] = dist[(r, c)] + 1
+                if tile.tile_type != 'pit':  # a pit gets a distance but leads nowhere
+                    queue.append((nr, nc))
+        return dist
 
     def _get_walkable_tiles(self):
         tiles = []

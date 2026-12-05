@@ -89,6 +89,31 @@ class MapData:
         # Level statistics
         self.stats = LevelStats()
 
+    def __deepcopy__(self, memo):
+        """Fast deep copy (M3): only what a run can mutate gets new objects.
+
+        Tiles are copied attribute by attribute (they hold the mutable state: tile_type, is_open,
+        blocked, is_alive, group_id), containers get new lists/dicts/sets, and immutable values
+        (tuples, ints, strings) are shared. Much faster than copy.deepcopy's generic recursion,
+        which the engine pays twice per simulated genome.
+        """
+        new = MapData.__new__(MapData)
+        new.__dict__.update(self.__dict__)
+        memo[id(self)] = new
+
+        def copy_tile(tile):
+            t = GridTileData.__new__(GridTileData)
+            t.__dict__ = tile.__dict__.copy()
+            return t
+
+        new.grid_data = [[copy_tile(t) for t in row] for row in self.grid_data]
+        new.boulders = list(self.boulders)
+        new.gems = set(self.gems)
+        for name in ('lever_doors', 'levers', 'ogres', 'axes', 'plates', 'shooters'):
+            setattr(new, name, {k: list(v) for k, v in getattr(self, name).items()})
+        new.stats = copy.copy(self.stats)
+        return new
+
     def get_tile(self, row: int, col: int) -> GridTileData | None:
         if 0 <= row < self.rows and 0 <= col < self.cols:
             return self.grid_data[row][col]

@@ -15,10 +15,12 @@ Définitions utilisées par le benchmark :
   niveau en a une).
 - **Générations** : nombre de générations évaluées (indice de la génération gagnante + 1). Un échec
   compte pour le plafond (`generations` de la config, 2000) et le taux d'échec est publié à part.
-- **Limite de temps** : un essai qui dépasse 60 s est aussi un échec (`--time-limit 60`, valeur par
-  défaut du benchmark). Le temps est mesuré avec 10 essais simultanés sur la machine de référence
-  (10 cœurs, dont 4 performants) : il dépend donc de la charge et du type de cœur. La référence a été
-  mesurée sans limite, puis recalculée avec la règle des 60 s à partir des temps enregistrés.
+- **Limite de temps** : un essai qui dépasse 60 s **de temps CPU de son processus** est aussi un échec
+  (`--time-limit 60`, valeur par défaut du benchmark). Le temps CPU ne compte ni la mise en veille de
+  la machine, ni l'attente quand les cœurs sont saturés. (R0 et M1 ont été jugés en temps réel ; un
+  benchmark pendant lequel le Mac s'est mis en veille a montré 10 essais arrêtés ensemble à 312 s
+  pour 12 générations, d'où le passage au temps CPU à partir de M3.) La référence a été mesurée sans
+  limite, puis recalculée avec la règle des 60 s à partir des temps enregistrés.
 - **Coût** : nombre de simulations (générations × population) et temps réel. Un gain en générations
   obtenu seulement en gonflant la population n'est pas accepté.
 
@@ -95,11 +97,23 @@ aucun modèle approché du jeu. Le parallélisme exploite tous les cœurs dans l
   en moins de 60 s avant et après ; temps total des essais résolus ×1,30 plus court. Gains les plus nets là où les boucles
   dominent : simulations par seconde ×2,5 au niveau 28, ×1,9 au niveau 27, ×1,25 au niveau 21.
 
+*Modification M3 — copies rapides.* `MapData.__deepcopy__` ne recopie que ce qu'une partie peut
+modifier (les cases, attribut par attribut, et les conteneurs) et partage les valeurs immuables ; les
+génomes sont copiés gène par gène (`dict(g)`) au lieu de `copy.deepcopy`.
+
+- M3 : la copie profonde générique de la carte (2 par génome évalué) dominait le coût d'une
+  simulation. Observé : rapports identiques sur 1 080 simulations aléatoires, simulations ×4,3 plus
+  rapides ; générations identiques sur les 236 essais comparables à M1 ; ~1 100 simulations par
+  seconde CPU (médiane, contre ~250 à 450 par seconde réelle dans R0/M1 sur les niveaux 21, 27, 28).
+  Les essais qui tiennent désormais dans 60 s : niveaux 17, 23, 29 (0 % d'échecs au lieu de 10 à
+  40 %), 18 (10 % au lieu de 30 %), 21 (50 % au lieu de 80 %), 27 (70 % au lieu de 100 %).
+
 **3. Risques / prix.**
-- Coût de l'algorithme : chaque évaluation fait 2 copies profondes de la carte (`__init__` +
-  `reset_level`) et jusqu'à 1000 ticks. La simulation est un coût majeur mais pas le seul : M1 la
-  rend ×3,1 plus rapide alors que le temps total ne baisse que de ×1,30 (tous niveaux). Le reste
-  (copies de génomes, sélection, construction des moteurs) pèse donc lourd.
+- Coût de l'algorithme : chaque évaluation copiait 2 fois la carte en profondeur (`__init__` +
+  `reset_level`) et simule jusqu'à 1000 ticks. Confirmé : la copie générique dominait (M3 : ×4,3 sur
+  les simulations). Les 2 copies restent payées (copies rapides) ; en supprimer une est encore possible.
+- M3 : `MapData.__deepcopy__` suppose que seules les cases et les conteneurs listés sont modifiés
+  pendant une partie ; un futur attribut mutable ajouté à `MapData` devra y être ajouté.
 - M1 : le journal d'événements d'une partie en boucle est tronqué au premier cycle, ce qui change sa
   signature de nouveauté (§5), donc les tirages aléatoires suivants et toute la trajectoire de
   l'algorithme. Observé au niveau 27 (essai 8 sans limite de temps : 96 → 262 générations) ; aucun
@@ -395,3 +409,50 @@ Générations identiques à R0 sur les 236 essais résolus des deux côtés ; le
 la barre des 60 s sont dans les niveaux 21 et 28. La trajectoire peut différer quand des parties
 bouclent (niveau 27, essai 8 sans limite : 96 → 262 générations, via la signature de nouveauté). Moyenne **283,8 → 262,7** ; pire cas inchangé : **niveau 27, 2000 générations (σ 0),
 100 % d'échecs**.
+
+### M2 — distance par les couloirs (§4) : testé, rejeté pour l'instant
+
+Remplacer la distance de Manhattan finale par la plus petite distance BFS à la sortie atteinte
+pendant la partie (portes ouvertes, fosses exclues), timeouts compris. Hypothèse : au niveau 27, la
+fosse (5,2) est « à 6 cases » de la sortie à vol d'oiseau mais à 14 par les couloirs, alors que la
+porte utile (5,6) est à 10. Mesure sur le niveau 27 (10 essais, 60 s CPU) : 100 % d'échecs avec le
+poids 5 comme avec le poids 50 (~90 générations par essai). Pas d'effet mesurable dans ce budget ;
+code conservé, désactivé par défaut (`GA_DISTANCE_MODE=bfs` pour l'activer).
+
+### M3 — copies rapides (§3)
+
+`bench_results/m3_fastcopy.json` — 10 essais par niveau, limite 60 s CPU.
+
+| Niv. | Nom | Moy. | σ | Max | Échecs | Simulations | CPU |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | The Adventure Begins... | 1.0 | 0.0 | 1 | 0% | 200 | 0.1 s |
+| 2 | Loot Bag Junkie | 1.0 | 0.0 | 1 | 0% | 200 | 0.1 s |
+| 3 | One Way Ticket To Treasure | 1.0 | 0.0 | 1 | 0% | 200 | 0.1 s |
+| 4 | Meet The Directional Arrow | 1.0 | 0.0 | 1 | 0% | 200 | 0.1 s |
+| 5 | A Determined Adventurer | 1.0 | 0.0 | 1 | 0% | 200 | 0.1 s |
+| 6 | Questy's First Decision | 1.3 | 0.5 | 2 | 0% | 260 | 0.2 s |
+| 7 | The Lots Of Help Room | 1.1 | 0.3 | 2 | 0% | 220 | 0.1 s |
+| 8 | Lever Doors Have No Peepholes | 1.6 | 0.5 | 2 | 0% | 320 | 0.3 s |
+| 9 | One Circle Is Enough | 1.5 | 0.7 | 3 | 0% | 300 | 0.2 s |
+| 10 | The Room 'O Many Pits | 5.4 | 2.1 | 8 | 0% | 1080 | 0.6 s |
+| 11 | Questy's Cat-like Reflexes Are Key | 6.0 | 1.8 | 9 | 0% | 1200 | 0.9 s |
+| 12 | I Got Your Back | 25.5 | 18.5 | 61 | 0% | 5100 | 3.8 s |
+| 13 | The Art Of The Lever | 2.8 | 0.6 | 4 | 0% | 560 | 0.4 s |
+| 14 | Change Of Scenery | 16.0 | 15.0 | 38 | 0% | 3200 | 2.3 s |
+| 15 | Gathering No Moss | 7.7 | 3.5 | 13 | 0% | 1540 | 1.3 s |
+| 16 | An Architect's First Design | 13.9 | 6.8 | 25 | 0% | 2780 | 2.3 s |
+| 17 | Loops Abound When Gates Are Found | 68.5 | 100.4 | 349 | 0% | 13700 | 11.1 s |
+| 18 | Taking Things In Pieces | 235.8 | 622.2 | 2000 | 10% | 13440 | 13.4 s |
+| 20 | Keep Your Eyes On The Prize | 8.5 | 4.2 | 20 | 0% | 1700 | 1.3 s |
+| 21 | Working In Reverse | 1063.5 | 987.6 | 2000 | 50% | 30240 | 52.8 s |
+| 23 | Who Does The Dirty Work? | 105.5 | 91.0 | 268 | 0% | 21100 | 18.4 s |
+| 24 | Remember Where You Put It | 11.0 | 7.4 | 29 | 0% | 2200 | 1.8 s |
+| 26 | How Many Ways To Skin An Ogre? | 25.1 | 22.1 | 68 | 0% | 5020 | 5.3 s |
+| 27 | Boulders Care Nothing For Loot | 1466.9 | 858.6 | 2000 | 70% | 50840 | 57.3 s |
+| 28 | Line 'Em Up! | 1420.7 | 932.9 | 2000 | 70% | 40040 | 45.9 s |
+| 29 | The Room That Looks Like EG | 54.4 | 54.2 | 184 | 0% | 10880 | 9.9 s |
+| 31 | Those Pesky Arrow Traps | 21.6 | 25.4 | 93 | 0% | 4320 | 4.4 s |
+
+Moyenne **262,7 → 169,2** générations. Pire cas : **niveau 27 « Boulders Care
+Nothing For Loot », 1466,9 générations (σ 858,6), 70 % d'échecs**. Suivent le 28 (1420,7, 70 %) et le 21
+(1063,5, 50 %).
