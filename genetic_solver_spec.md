@@ -627,3 +627,28 @@ Balayage complet de N : 60 → 23/27 niveaux dans la cible, moyenne 79,0 ; **120
 
 Moyenne **108,9 → 75,1** ; **24/27** niveaux dans la cible. Pire cas en générations : **niveau 21
 « Working In Reverse », 703,1 (σ 896,4), 30 % d'échecs**.
+
+### M8 — gènes rangés par ordre d'utilisation + croisement en un point (§1, §8) : testé, rejeté
+
+Hypothèse : au niveau 21 (10 sacs ramassés l'un après l'autre, tous utilisés dans les solutions
+trouvées), le croisement uniforme mélange des sacs interchangeables et casse le début de trajet qui
+fonctionnait. Méthode : après évaluation, chaque génome liste ses sacs (et portes) dans l'ordre où
+Questy les a utilisés ; croisement « un point » qui garde les k premiers gènes d'un parent. Clé du
+cache rendue indépendante de l'ordre des gènes d'un même type (conservé, sans effet sur le
+comportement).
+
+| Variante (21 / 23 / 27 / 28) | 21 | 23 | 27 | 28 |
+|---|---|---|---|---|
+| M7 | 703,1 (30 %) | 36,3 s | 50,7 s (0 %) | 21,5 s |
+| rangés + un point | 889,2 (40 %) | 12,1 s | ∞ (20 %) | 24,2 s |
+| rangés + uniforme | 1809,7 (90 %) | 25,8 s | 39,4 s (10 %) | ∞ (30 %) |
+| rangés + mélange 50/50 | 1056,3 (50 %) | 18,8 s | 45,6 s (10 %) | 24,9 s |
+
+Benchmark complet de « rangés + un point » (`bench_results/exp_m8_onepoint_full.json`) : 23/27 niveaux
+dans la cible (M7 : 24), moyenne 86,3 (M7 : 75,1) ; 14, 16, 17, 26 empirent, 29 sort de la cible.
+Rejeté (code conservé, désactivé : `GA_ORDER_GENES=1 GA_CROSSOVER=onepoint|mixed`). L'hypothèse de
+départ sur le niveau 21 est infirmée : rien n'y gagne à préserver l'ordre des sacs.
+
+Bruit de mesure : le niveau 28 donne 24,2 s puis 28,3 s avec le même code et les mêmes graines
+(temps CPU ±15 % selon le type de cœur, performant ou efficace, et la chauffe). Près du seuil de
+25 s, « dans la cible » est en partie aléatoire ; on regarde aussi le total d'essais sous 25 s.

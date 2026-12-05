@@ -28,6 +28,10 @@ CACHE_MAX_ENTRIES = 200_000
 MUTATION_MODE = __import__('os').environ.get('GA_MUTATION_MODE', 'local')
 # M7: full restart after this many generations without improvement (0 = never; default 120).
 RESTART_AFTER = int(__import__('os').environ.get('GA_RESTART_AFTER', 120))
+# M8 (experiment): order genes by use in each genome's run, and crossover mode ('uniform', 'onepoint',
+# or 'mixed' = one of the two at random for each child).
+ORDER_GENES = __import__('os').environ.get('GA_ORDER_GENES', '0') == '1'
+CROSSOVER_MODE = __import__('os').environ.get('GA_CROSSOVER', 'uniform')
 GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
 
 DEFAULT_GS_CFG = {
@@ -80,7 +84,26 @@ def load_ga_config():
     return cfg
 
 def _genome_key(genome):
-    return tuple((g['type'], g['r'], g['c']) for g in genome)
+    # Items of the same type are interchangeable: the key ignores their order (M8).
+    return tuple(sorted((g['type'], g['r'], g['c']) for g in genome))
+
+def _order_by_use(genome, report):
+    """M8: list each type's genes in the order Questy used them (bag picked up, gate closed) in this
+    genome's own run, unused ones last. Same placement, so same phenotype; it only aligns genomes so
+    that a one-point crossover keeps the beginning of the path that worked."""
+    order = {}
+    for ev in report.get('event_log', []):
+        for prefix, kind in (('USED_LOOT_', 'LOOT'), ('CLOSED_GATE_', 'GATE')):
+            if ev.startswith(prefix):
+                r, c = ev[len(prefix):].split('_')
+                order.setdefault((kind, int(r), int(c)), len(order))
+    big = len(order)
+    out = []
+    for kind in ('LOOT', 'GATE'):
+        genes = [g for g in genome if g['type'] == kind]
+        genes.sort(key=lambda g: order.get((kind, g['r'], g['c']), big))
+        out.extend(genes)
+    return out
 
 def _copy_genome(genome):
     """Genes are flat dicts of str/int: copying each dict is a full deep copy (M3, faster)."""
@@ -219,6 +242,8 @@ class GeneticSolver:
                             self.behavior_archive.add(signature)
                         
                         fitness = self._calculate_fitness(report, is_novel)
+                        if ORDER_GENES:
+                            genome = _order_by_use(genome, report)
                         results.append((fitness, genome, report))
         
                     # Sort by fitness (descending)
@@ -402,6 +427,10 @@ class GeneticSolver:
 
     def _crossover(self, parent_a, parent_b):
         if not parent_a or not parent_b: return _copy_genome(parent_a)
+        if CROSSOVER_MODE == 'onepoint' or (CROSSOVER_MODE == 'mixed' and random.random() < 0.5):
+            # M8: keep the first k genes of one parent (the start of its path) and the rest of the other.
+            k = random.randint(0, len(self.inventory))
+            return [dict(g) for g in parent_a[:k]] + [dict(g) for g in parent_b[k:]]
         child = []
         for i in range(len(self.inventory)):
             if random.random() < 0.5:

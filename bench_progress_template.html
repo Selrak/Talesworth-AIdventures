@@ -30,11 +30,17 @@ h2 { font-size: .95rem; font-weight: 600; margin: 0 0 8px; }
 .vname { font-size: 1.15rem; font-weight: 600; }
 .vname .tag { font-family: var(--mono); color: var(--accent); margin-right: 8px; }
 .note { color: var(--ink-2); font-size: .9rem; margin-top: 2px; max-width: 60ch; }
+/* Fixed heights so the chart below never moves when the version text changes length. */
+.vinfo { flex: 1 1 360px; min-width: 0; height: 6.6em; overflow: hidden; }
+.vinfo .vname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vinfo .note { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.45; }
 .kpis { display: flex; gap: 22px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .kpi .v { font-family: var(--mono); font-size: 1.15rem; font-weight: 500; }
 .kpi.main .v { font-size: 1.6rem; }
 .kpi .l { color: var(--ink-3); font-size: .74rem; text-transform: uppercase; letter-spacing: .06em; }
-.misses { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--ink-2); font-size: .85rem; }
+.misses { margin-top: 10px; display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; color: var(--ink-2); font-size: .85rem;
+  height: 1.9em; overflow-x: auto; overflow-y: hidden; white-space: nowrap; }
+.chip { flex: none; }
 .chip { font-family: var(--mono); font-size: .78rem; border: 1px solid var(--fail); color: var(--fail); border-radius: 999px; padding: 1px 8px; }
 .chip.okc { border-color: var(--ok); color: var(--ok); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 14px 0 6px; }
@@ -84,7 +90,7 @@ td.miss { color: var(--fail); }
 
   <section class="panel">
     <div class="head">
-      <div><div class="vname"><span class="tag" id="vtag"></span><span id="vlong"></span></div><div class="note" id="vnote"></div></div>
+      <div class="vinfo"><div class="vname"><span class="tag" id="vtag"></span><span id="vlong"></span></div><div class="note" id="vnote"></div></div>
       <div class="kpis">
         <div class="kpi main"><div class="v" id="ktarget"></div><div class="l">Niveaux dans la cible</div></div>
         <div class="kpi"><div class="v" id="kmean"></div><div class="l">Moyenne (générations)</div></div>
