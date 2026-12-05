@@ -41,7 +41,7 @@ def level_name(n):
     return ORIGINAL_LEVELS[n - 1][:40].replace('~', '').replace('`', ' ').strip()
 
 
-def run_trial(level_num, trial, max_gens, time_limit):
+def run_trial(level_num, trial, max_gens, time_limit, seed_offset=0):
     """One full solver run, in-process. Returns a result dict."""
     with contextlib.redirect_stdout(io.StringIO()):
         from original_levels import ORIGINAL_LEVELS
@@ -49,7 +49,7 @@ def run_trial(level_num, trial, max_gens, time_limit):
         from engine import GameEngine
         from genetic_solver import GeneticSolver
 
-        seed = 1000 * level_num + trial
+        seed = 1000 * level_num + trial + seed_offset
         random.seed(seed)
         level_data = load_as3_level(ORIGINAL_LEVELS[level_num - 1])
         solver = GeneticSolver(GameEngine, level_data)
@@ -132,6 +132,8 @@ def main():
     ap.add_argument('--max-gens', type=int, default=0, help='override the generation cap from the config')
     ap.add_argument('--time-limit', type=float, default=60.0,
                     help='seconds per trial before it counts as a failure (0 = no limit)')
+    ap.add_argument('--seed-offset', type=int, default=0,
+                    help='shift all seeds (another independent set of trials)')
     ap.add_argument('--label', help='save raw results and summary to bench_results/<label>.json')
     ap.add_argument('--compare', help='previous bench_results/*.json to compare against')
     args = ap.parse_args()
@@ -150,7 +152,7 @@ def main():
 
     results, t0 = [], time.time()
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
-        futures = [ex.submit(run_trial, lvl, t, args.max_gens, args.time_limit) for lvl, t in tasks]
+        futures = [ex.submit(run_trial, lvl, t, args.max_gens, args.time_limit, args.seed_offset) for lvl, t in tasks]
         for i, f in enumerate(as_completed(futures), 1):
             r = f.result()
             results.append(r)

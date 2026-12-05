@@ -692,3 +692,21 @@ Les simulations étant ~2× plus rapides, les niveaux lésés par N = 60 ont de 
 sur tous les niveaux : N = 60 → 25/27 (hors cible 21 à 54,3 s, 29 à 25,2 s), moyenne 60,3 ; N = 80 →
 23/27, moyenne 71,2. M10 (N = 120) reste meilleur (26/27). Bruit : le niveau 28 passe de 13,1 s
 (N = 60) à 35,9 s (N = 80), au-delà de ce qu'explique le seul paramètre.
+
+### Changement de méthode : 30 essais par niveau pour décider
+
+Population 100 (au lieu de 200), graines 0-9 : 27/27 niveaux dans la cible. Contrôle sur un autre
+jeu de graines (`--seed-offset 500`) : population 100 → 24/27, et M10 (population 200) → 24/27 aussi,
+alors qu'il donnait 26/27 sur les graines 0-9. Avec 10 essais, « 9 sur 10 sous 25 s » bascule sur un
+seul essai lent : trop bruité pour départager des variantes proches. Désormais les décisions se
+prennent sur **30 essais par niveau** (au plus 3 essais au-delà de 25 s CPU).
+
+Remesure à 30 essais (`bench_results/m10_t30.json`, `exp_m11_pop100_t30.json`) :
+
+| Version | Niveaux dans la cible | Hors cible | Moyenne (gén.) |
+|---|---|---|---|
+| M10, population 200 | **24/27** | 21 (17 % d'échecs), 27 (39,6 s), 28 (55,4 s) | 67,3 |
+| Population 100 | 24/27 | 27 (13 % d'échecs), 21 (47,0 s), 29 (30,7 s) | 115,0 |
+
+Égalité sur la cible principale : population 200 conservée. **Référence actuelle : M10 à 30 essais,
+24/27, moyenne 67,3, pire cas en générations niveau 27 (501,1, σ 481,1, 3 % d'échecs).**
