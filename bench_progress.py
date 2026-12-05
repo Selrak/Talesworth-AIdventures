@@ -17,27 +17,56 @@ RESULTS = Path(__file__).with_name("bench_results")
 TARGET_GUI_S = 5.0
 GUI_RATIO = 0.2
 
-# (short label, long label, result file, note, files overlaid on top for some levels)
+# Measured versions in chronological order: (short label, long label, base result file, note,
+# files overlaid on top for the levels they measured, kind). kind 'commit' = adopted version,
+# 'rejected' = tried and not adopted (shown with "Afficher les régressions"). An attempt measured on
+# a few levels keeps the base version's results for the other levels.
+M5_BASE = ["m5_cache_worst3.json"]
 VERSIONS = [
     ("R0", "Origine, sans limite de temps", "baseline.json",
-     "Plafond 2000 générations, aucune limite de temps.", None),
+     "Plafond 2000 générations, aucune limite de temps.", None, 'commit'),
     ("R0 · 60 s", "Origine, règle des 60 s", "baseline_60s.json",
-     "Mêmes essais, tout essai de plus de 60 s compte comme un échec.", None),
+     "Mêmes essais, tout essai de plus de 60 s compte comme un échec.", None, 'commit'),
     ("M1", "Détection de boucle", "loopdetect.json",
-     "Arrêt d'une simulation dès que l'état du jeu se répète.", None),
+     "Arrêt d'une simulation dès que l'état du jeu se répète.", None, 'commit'),
+    ("M2 · p5", "Distance par les couloirs (poids 5)", "loopdetect.json",
+     "Rejeté. Niveau 27 mesuré seul ; les autres niveaux reprennent M1.", ["exp_m2_w5.json"], 'rejected'),
+    ("M2 · p50", "Distance par les couloirs (poids 50)", "loopdetect.json",
+     "Rejeté. Niveau 27 mesuré seul ; les autres niveaux reprennent M1.", ["exp_m2_w50.json"], 'rejected'),
     ("M3", "Copies rapides", "m3_fastcopy.json",
-     "Copie de la carte et des génomes sans copy.deepcopy. Limite en temps CPU.", None),
+     "Copie de la carte et des génomes sans copy.deepcopy. Limite en temps CPU.", None, 'commit'),
+    ("M4", "Timeout traité comme une mort ordinaire", "m3_fastcopy.json",
+     "Rejeté. Niveaux 21, 27, 28 mesurés ; les autres reprennent M3.", ["exp_m4.json"], 'rejected'),
     ("M5", "Cache des simulations", "m3_fastcopy.json",
-     "Niveaux 21, 27, 28 mesurés ; les autres sont identiques à M3 par construction.",
-     ["m5_cache_worst3.json"]),
+     "Niveaux 21, 27, 28 mesurés ; les autres sont identiques à M3 par construction.", M5_BASE, 'commit'),
+    ("M5 · gène", "Mutation gène par gène", "m3_fastcopy.json",
+     "Rejeté. Niveaux 21, 27, 28 mesurés ; les autres reprennent M5.", M5_BASE + ["exp_m5_pergene_worst3.json"], 'rejected'),
     ("M6", "Mutation locale", "m6_local.json",
-     "Une mutation sur deux déplace l'objet vers une case à 2 pas ou moins.", None),
+     "Une mutation sur deux déplace l'objet vers une case à 2 pas ou moins.", None, 'commit'),
+    ("M6 · t0,5", "Taux de mutation de base 0,5", "m6_local.json",
+     "Rejeté. Niveaux 21, 27, 28 mesurés ; les autres reprennent M6.", ["exp_m7_rate0.5.json"], 'rejected'),
+    ("M6 · t0,7", "Taux de mutation de base 0,7", "m6_local.json",
+     "Rejeté. Niveaux 21, 27, 28 mesurés ; les autres reprennent M6.", ["exp_m7_rate0.7.json"], 'rejected'),
+    ("M7 · r60", "Redémarrage après 60 générations", "m7_restart60.json",
+     "Rejeté. Tous les niveaux mesurés.", None, 'rejected'),
     ("M7", "Redémarrage après 120 générations sans progrès", "m7_restart120.json",
-     "Toute la population, élites comprises, repart de zéro quand le meilleur score stagne.", None),
+     "Toute la population, élites comprises, repart de zéro quand le meilleur score stagne.", None, 'commit'),
+    ("M7 · r200", "Redémarrage après 200 générations", "exp_m7_restart200_full.json",
+     "Rejeté. Tous les niveaux mesurés.", None, 'rejected'),
+    ("M8 · 1pt", "Gènes rangés + croisement en un point", "exp_m8_onepoint_full.json",
+     "Rejeté. Tous les niveaux mesurés.", None, 'rejected'),
+    ("M8 · unif", "Gènes rangés + croisement uniforme", "m7_restart120.json",
+     "Rejeté. Niveaux 21, 23, 27, 28 mesurés ; les autres reprennent M7.", ["exp_m8_order_uniform.json"], 'rejected'),
+    ("M8 · mix", "Gènes rangés + croisement mélangé", "m7_restart120.json",
+     "Rejeté. Niveaux 21, 23, 27, 28 mesurés ; les autres reprennent M7.", ["exp_m8_order_mixed.json"], 'rejected'),
     ("M9", "Simulation plus rapide", "m9_fastsim.json",
-     "Regard vers les sacs sauté sans sac, signature d'état précalculée, moteur réutilisé.", None),
+     "Regard vers les sacs sauté sans sac, signature d'état précalculée, moteur réutilisé.", None, 'commit'),
     ("M10", "Réinitialisation partielle de la carte", "m10_fastreset.json",
-     "Entre deux parties, seules les cases qu'une partie peut modifier sont restaurées.", None),
+     "Entre deux parties, seules les cases qu'une partie peut modifier sont restaurées.", None, 'commit'),
+    ("M10 · r60", "Redémarrage après 60 générations (sur M10)", "exp_m11_restart60.json",
+     "Rejeté. Tous les niveaux mesurés.", None, 'rejected'),
+    ("M10 · r80", "Redémarrage après 80 générations (sur M10)", "exp_m11_restart80.json",
+     "Rejeté. Tous les niveaux mesurés.", None, 'rejected'),
 ]
 
 
@@ -47,7 +76,7 @@ def load(name):
 
 def build():
     names, versions = {}, []
-    for short, long, fname, note, overlays in VERSIONS:
+    for short, long, fname, note, overlays, kind in VERSIONS:
         data = load(fname)
         cpu_note = 'cpu' not in data['results'][0]
         trials = {(r['level'], r['trial']): r for r in data['results']}
@@ -74,7 +103,7 @@ def build():
                          'stats': {str(l): [round(m, 1), round(s, 1)] for l, (m, s) in stats.items()},
                          'overall': round(overall, 1), 'worst': worst, 'fails': round(fails, 3),
                          'p90': {str(l): (None if v == math.inf else round(v, 3)) for l, v in p90s.items()},
-                         'in_target': in_target, 'cpu_note': cpu_note})
+                         'in_target': in_target, 'cpu_note': cpu_note, 'kind': kind})
     levels = sorted(names)
     return {'levels': levels, 'names': {str(l): names[l] for l in levels}, 'versions': versions,
             'target': TARGET_GUI_S, 'ratio': GUI_RATIO}

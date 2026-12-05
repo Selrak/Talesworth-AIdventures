@@ -685,3 +685,10 @@ niveaux et génomes). Benchmark (`bench_results/m10_fastreset.json`) : **26/27**
 cible (23 : 26,3 → 18,8 s ; 27 : 35,9 → 24,1 s) ; seul le 21 reste hors cible (53,6 s, 0 % d'échecs) ;
 plus aucun échec sur les 270 essais ; moyenne **69,0 → 53,3**. Pire cas en générations : **niveau 27
 « Boulders Care Nothing For Loot », 435,2 (σ 277,2), 0 % d'échecs**.
+
+### Après M10 : redémarrage plus fréquent (§11), testé, rejeté
+
+Les simulations étant ~2× plus rapides, les niveaux lésés par N = 60 ont de la marge ; nouvel essai
+sur tous les niveaux : N = 60 → 25/27 (hors cible 21 à 54,3 s, 29 à 25,2 s), moyenne 60,3 ; N = 80 →
+23/27, moyenne 71,2. M10 (N = 120) reste meilleur (26/27). Bruit : le niveau 28 passe de 13,1 s
+(N = 60) à 35,9 s (N = 80), au-delà de ce qu'explique le seul paramètre.

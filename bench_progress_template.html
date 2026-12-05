@@ -65,6 +65,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .steps { display: flex; flex-wrap: wrap; gap: 6px; }
 .steps button { font-family: var(--mono); font-size: .8rem; padding: 5px 10px; }
 .steps button[aria-pressed="true"] { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.steps button.rej { border-style: dashed; border-color: var(--fail); color: var(--fail); }
+.steps button.rej[aria-pressed="true"] { background: var(--fail); color: var(--panel); }
+.vname .tag.rej { color: var(--fail); }
+.toggle { display: inline-flex; gap: 6px; align-items: center; color: var(--ink-2); font-size: .9rem; cursor: pointer; }
+.kbd { font-family: var(--mono); font-size: .75rem; color: var(--ink-3); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--ink-2); font-size: .85rem; align-items: center; }
 .legend svg { vertical-align: middle; margin-right: 6px; }
 .hist { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
@@ -113,6 +118,8 @@ td.miss { color: var(--fail); }
     <button id="prev" type="button" aria-label="Version précédente">◀</button>
     <button id="next" type="button" aria-label="Version suivante">▶</button>
     <div class="steps" id="steps" role="group" aria-label="Versions"></div>
+    <label class="toggle"><input type="checkbox" id="showRej"> Afficher les régressions</label>
+    <span class="kbd">← → pour naviguer</span>
   </section>
 
   <section class="panel">
@@ -221,8 +228,10 @@ function drawStats(v, dur) {
 // History charts
 function spark(id, values, max, fmtV, goal) {
   const sp = document.getElementById(id), SW = 560, SH = 150, SM = {l: 40, r: 24, t: 20, b: 26};
+  sp.innerHTML = '';
   sp.setAttribute('viewBox', `0 0 ${SW} ${SH}`); sp.style.width = '100%';
-  const sx = i => SM.l + i * (SW - SM.l - SM.r) / Math.max(1, V.length - 1);
+  const n = VIS.length, many = n > 12;
+  const sx = i => SM.l + i * (SW - SM.l - SM.r) / Math.max(1, n - 1);
   const sy = v => SM.t + (1 - v / max) * (SH - SM.t - SM.b);
   for (const g of [0, max / 2, max]) {
     el('line', {x1: SM.l, x2: SW - SM.r, y1: sy(g), y2: sy(g), class: 'gridline'}, sp);
@@ -230,28 +239,51 @@ function spark(id, values, max, fmtV, goal) {
   }
   if (goal != null) el('line', {x1: SM.l, x2: SW - SM.r, y1: sy(goal), y2: sy(goal), class: 'targetline'}, sp);
   el('polyline', {points: values.map((v, i) => sx(i) + ',' + sy(v)).join(' '), fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2}, sp);
-  return values.map((v, i) => {
-    el('text', {x: sx(i), y: SH - 6, 'text-anchor': 'middle'}, sp).textContent = V[i].short;
-    el('text', {x: sx(i), y: sy(v) - 9, 'text-anchor': 'middle'}, sp).textContent = fmtV(v);
-    return el('circle', {cx: sx(i), cy: sy(v), r: 4, fill: 'var(--panel)', stroke: 'var(--accent)', 'stroke-width': 2}, sp);
+  const dots = {};
+  values.forEach((v, i) => {
+    const vi = VIS[i], rej = V[vi].kind === 'rejected', col = rej ? 'var(--fail)' : 'var(--accent)';
+    if (!many || !rej) el('text', {x: sx(i), y: SH - 6, 'text-anchor': 'middle'}, sp).textContent = many ? V[vi].short.split(' ')[0] : V[vi].short;
+    if (!many || !rej) el('text', {x: sx(i), y: sy(v) - 9, 'text-anchor': 'middle'}, sp).textContent = fmtV(v);
+    dots[vi] = el('circle', {cx: sx(i), cy: sy(v), r: 4, fill: 'var(--panel)', stroke: col, 'stroke-width': 2, 'data-rej': rej ? 1 : 0}, sp);
   });
+  return dots;
 }
-const dotsT = spark('sparkT', V.map(v => v.in_target), levels.length, v => v, levels.length);
-const dotsG = spark('sparkG', V.map(v => v.overall), Math.ceil(Math.max(...V.map(v => v.overall)) / 100) * 100, v => fmt(v), null);
+let dotsT = {}, dotsG = {};
+function drawHistory() {
+  dotsT = spark('sparkT', VIS.map(i => V[i].in_target), levels.length, v => v, levels.length);
+  dotsG = spark('sparkG', VIS.map(i => V[i].overall), Math.ceil(Math.max(...V.map(v => v.overall)) / 100) * 100, v => fmt(v), null);
+}
 
 // Table view
 const tbl = document.getElementById('table');
-tbl.innerHTML = '<tr><th>Niv.</th><th>Nom</th>' + V.map(v => `<th>${v.short}</th>`).join('') + '</tr>' +
-  levels.map(l => `<tr><td>${l}</td><td>${DATA.names[l]}</td>` + V.map(v => { const p = v.p90[l];
-    return `<td class="${p != null && p <= TARGET ? '' : 'miss'}">${fmtS(p)}</td>`; }).join('') + '</tr>').join('') +
-  '<tr><th></th><th>Dans la cible</th>' + V.map(v => `<th>${v.in_target}/${levels.length}</th>`).join('') + '</tr>' +
-  '<tr><th></th><th>Moyenne (gén.)</th>' + V.map(v => `<th>${fmt(v.overall)}</th>`).join('') + '</tr>';
+function drawTable() {
+  const VV = VIS.map(i => V[i]);
+  tbl.innerHTML = '<tr><th>Niv.</th><th>Nom</th>' + VV.map(v => `<th>${v.short}</th>`).join('') + '</tr>' +
+    levels.map(l => `<tr><td>${l}</td><td>${DATA.names[l]}</td>` + VV.map(v => { const p = v.p90[l];
+      return `<td class="${p != null && p <= TARGET ? '' : 'miss'}">${fmtS(p)}</td>`; }).join('') + '</tr>').join('') +
+    '<tr><th></th><th>Dans la cible</th>' + VV.map(v => `<th>${v.in_target}/${levels.length}</th>`).join('') + '</tr>' +
+    '<tr><th></th><th>Moyenne (gén.)</th>' + VV.map(v => `<th>${fmt(v.overall)}</th>`).join('') + '</tr>';
+}
 
 // Version switching
+// Visible versions: commits only, or commits and rejected attempts in chronological order.
+let VIS = [];
 const stepsBox = document.getElementById('steps');
-const stepBtns = V.map((v, i) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = v.short; b.title = v.long;
-  b.onclick = () => { stop(); show(i); }; stepsBox.appendChild(b); return b; });
-let idx = V.length - 1;
+let stepBtns = {};
+function drawSteps() {
+  stepsBox.innerHTML = ''; stepBtns = {};
+  VIS.forEach(i => { const v = V[i], b = document.createElement('button'); b.type = 'button'; b.textContent = v.short;
+    b.title = v.long + (v.kind === 'rejected' ? ' (rejeté)' : ''); if (v.kind === 'rejected') b.className = 'rej';
+    b.onclick = () => { stop(); show(i); }; stepsBox.appendChild(b); stepBtns[i] = b; });
+}
+function setVisible(withRej) {
+  VIS = V.map((v, i) => i).filter(i => withRej || V[i].kind !== 'rejected');
+  drawSteps(); drawHistory(); drawTable();
+  if (!VIS.includes(idx)) idx = VIS.filter(i => i <= idx).pop() ?? VIS[0];
+  show(idx);
+}
+const lastCommit = V.map((v, i) => i).filter(i => V[i].kind !== 'rejected').pop();
+let idx = lastCommit;
 function show(i) {
   idx = i; const v = V[i];
   const byKey = {}; v.points.forEach(p => byKey[p[0] + ':' + p[1]] = p);
@@ -264,6 +296,7 @@ function show(i) {
   }
   drawStats(v, 700);
   document.getElementById('vtag').textContent = v.short;
+  document.getElementById('vtag').className = 'tag' + (v.kind === 'rejected' ? ' rej' : '');
   document.getElementById('vlong').textContent = v.long;
   document.getElementById('vnote').textContent = v.note + (v.cpu_note ? ' Temps réel (pas encore de mesure CPU), donc un peu pessimiste.' : '');
   document.getElementById('ktarget').textContent = `${v.in_target} / ${levels.length}`;
@@ -273,8 +306,9 @@ function show(i) {
   document.getElementById('misses').innerHTML = miss.length
     ? 'Hors cible : ' + miss.map(l => `<span class="chip" title="${DATA.names[l]}">niv. ${l} · ${fmtS(v.p90[l])}</span>`).join('')
     : '<span class="chip okc">Tous les niveaux sont dans la cible</span>';
-  stepBtns.forEach((b, j) => b.setAttribute('aria-pressed', j === i));
-  [dotsT, dotsG].forEach(ds => ds.forEach((d, j) => { d.setAttribute('r', j === i ? 6 : 4); d.setAttribute('fill', j === i ? 'var(--accent)' : 'var(--panel)'); }));
+  for (const j in stepBtns) stepBtns[j].setAttribute('aria-pressed', +j === i);
+  [dotsT, dotsG].forEach(ds => { for (const j in ds) { const d = ds[j], on = +j === i, col = d.dataset.rej === '1' ? 'var(--fail)' : 'var(--accent)';
+    d.setAttribute('r', on ? 6 : 4); d.setAttribute('fill', on ? col : 'var(--panel)'); } });
 }
 function setMode(m) {
   mode = m; document.getElementById('mTime').setAttribute('aria-pressed', m === 'time'); document.getElementById('mGen').setAttribute('aria-pressed', m === 'gen');
@@ -285,14 +319,21 @@ document.getElementById('mGen').onclick = () => setMode('gen');
 let timer = null;
 const playBtn = document.getElementById('play');
 function stop() { clearInterval(timer); timer = null; playBtn.textContent = 'Lecture'; }
+const step = d => { const k = VIS.indexOf(idx), n = Math.max(0, Math.min(VIS.length - 1, k + d)); show(VIS[n]); };
 playBtn.onclick = () => {
   if (timer) return stop();
-  if (idx === V.length - 1) show(0);
+  if (idx === VIS[VIS.length - 1]) show(VIS[0]);
   playBtn.textContent = 'Pause';
-  timer = setInterval(() => { if (idx >= V.length - 1) return stop(); show(idx + 1); }, 1200);
+  timer = setInterval(() => { if (idx === VIS[VIS.length - 1]) return stop(); step(1); }, 1200);
 };
-document.getElementById('prev').onclick = () => { stop(); show(Math.max(0, idx - 1)); };
-document.getElementById('next').onclick = () => { stop(); show(Math.min(V.length - 1, idx + 1)); };
+document.getElementById('prev').onclick = () => { stop(); step(-1); };
+document.getElementById('next').onclick = () => { stop(); step(1); };
+document.addEventListener('keydown', e => {
+  if (e.altKey || e.ctrlKey || e.metaKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && e.target.type !== 'checkbox') return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); stop(); step(-1); }
+  if (e.key === 'ArrowRight') { e.preventDefault(); stop(); step(1); }
+});
+document.getElementById('showRej').onchange = e => setVisible(e.target.checked);
 
 const tip = document.getElementById('tip');
 svg.addEventListener('pointermove', e => {
@@ -305,5 +346,5 @@ svg.addEventListener('pointermove', e => {
 });
 svg.addEventListener('pointerleave', () => tip.hidden = true);
 
-setMode('time');
+drawAxis(); setVisible(false);
 </script>
