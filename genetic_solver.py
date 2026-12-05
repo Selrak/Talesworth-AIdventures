@@ -26,8 +26,8 @@ CACHE_MAX_ENTRIES = 200_000
 # Mutation operator: 'local' (M6, default: one gene; half the time to a tile within 2 moves), 'one'
 # (original: one gene, uniform tile), 'pergene' (experiment).
 MUTATION_MODE = __import__('os').environ.get('GA_MUTATION_MODE', 'local')
-# M7 (experiment): full restart after this many generations without improvement (0 = never).
-RESTART_AFTER = int(__import__('os').environ.get('GA_RESTART_AFTER', 0))
+# M7: full restart after this many generations without improvement (0 = never; default 120).
+RESTART_AFTER = int(__import__('os').environ.get('GA_RESTART_AFTER', 120))
 GS_CONFIG_PATH = Path(__file__).with_name("genetic_solver_config.json")
 
 DEFAULT_GS_CFG = {

@@ -278,9 +278,18 @@ mais le code remplace `POPULATION_SIZE − ELITISM_COUNT` individus). Le compteu
 **2. Justification.** Sortir d'un optimum local en réinjectant massivement de la diversité, tout en
 gardant le meilleur acquis *(hypothèse)*.
 
+*Modification M7 — redémarrage complet (par défaut, N = 120).* Après 120 générations sans que le
+meilleur de la génération ne dépasse le meilleur depuis le dernier redémarrage, toute la population
+(élites comprises) est remplacée par des individus aléatoires ; le meilleur global reste mémorisé.
+
 **3. Risques / prix.** Les individus aléatoires sont très en dessous des élites (paliers de
 fitness) : le tournoi les élimine en quelques générations et la population reconverge vers les
-élites, donc vers le même optimum local *(hypothèse)*.
+élites, donc vers le même optimum local. Confirmé indirectement : les échecs sont des enlisements
+(distribution bimodale aux niveaux 21, 27, 28) et un redémarrage sans élites les réduit (M7 :
+échecs 10 → 4 sur 270, niveau 27 à 0 % d'échecs, niveau 28 de 40 à 10 %).
+- M7 : un redémarrage interrompt un niveau qui progresse lentement mais régulièrement. Observé avec
+  N = 60 (niveau 29 : 14,8 → 45,1 s, niveau 23 : 24,7 → 30,8 s) ; atténué avec N = 120 (29 : 14,7 s),
+  mais le 23 reste juste au-dessus de la cible (36,3 s).
 
 ## 12. Arrêt
 
@@ -576,3 +585,45 @@ Selon la cible principale : R0 18/27 niveaux, M1 18/27, M3 22/27, M5 22/27, **M6
   complet (`bench_results/m7_restart60.json`) : moyenne 108,9 → 79,0, mais **23/27** niveaux dans la
   cible contre 24 : 28 entre (21,2 s), 29 sort (14,8 → 45,1 s) et 23 sort (24,7 → 30,8 s). Les
   redémarrages coupent les niveaux qui progressent lentement mais régulièrement. Non adopté en l'état.
+
+### M7 — redémarrage après 120 générations sans progrès (§11), adopté
+
+Balayage complet de N : 60 → 23/27 niveaux dans la cible, moyenne 79,0 ; **120 → 24/27, moyenne 75,1** ;
+200 → 23/27, moyenne 82,0. À nombre de niveaux égal, N = 120 bat M6 sur le reste : 256 essais sous
+25 s CPU sur 270 (M6 : 254), 4 échecs (M6 : 10), niveau 28 dans la cible (21,5 s). Hors cible : 21,
+23 (36,3 s), 27 (50,7 s, mais 0 % d'échecs).
+
+`bench_results/m7_restart120.json` :
+
+| Niv. | Nom | 9/10 sous (CPU) | Moy. | σ | Max | Échecs |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | The Adventure Begins... | 0.0 s | 1.0 | 0.0 | 1 | 0% |
+| 2 | Loot Bag Junkie | 0.0 s | 1.0 | 0.0 | 1 | 0% |
+| 3 | One Way Ticket To Treasure | 0.0 s | 1.0 | 0.0 | 1 | 0% |
+| 4 | Meet The Directional Arrow | 0.0 s | 1.0 | 0.0 | 1 | 0% |
+| 5 | A Determined Adventurer | 0.0 s | 1.0 | 0.0 | 1 | 0% |
+| 6 | Questy's First Decision | 0.2 s | 1.4 | 0.7 | 3 | 0% |
+| 7 | The Lots Of Help Room | 0.1 s | 1.1 | 0.3 | 2 | 0% |
+| 8 | Lever Doors Have No Peepholes | 0.2 s | 2.0 | 1.2 | 5 | 0% |
+| 9 | One Circle Is Enough | 0.1 s | 1.4 | 0.5 | 2 | 0% |
+| 10 | The Room 'O Many Pits | 0.7 s | 6.5 | 1.8 | 9 | 0% |
+| 11 | Questy's Cat-like Reflexes Are Key | 0.8 s | 6.0 | 1.8 | 8 | 0% |
+| 12 | I Got Your Back | 2.9 s | 28.9 | 26.6 | 91 | 0% |
+| 13 | The Art Of The Lever | 0.4 s | 3.1 | 1.0 | 5 | 0% |
+| 14 | Change Of Scenery | 5.7 s | 18.5 | 22.5 | 61 | 0% |
+| 15 | Gathering No Moss | 2.1 s | 14.5 | 13.5 | 37 | 0% |
+| 16 | An Architect's First Design | 1.7 s | 15.3 | 12.6 | 46 | 0% |
+| 17 | Loops Abound When Gates Are Found | 7.2 s | 62.7 | 43.1 | 165 | 0% |
+| 18 | Taking Things In Pieces | 2.6 s | 26.6 | 43.4 | 149 | 0% |
+| 20 | Keep Your Eyes On The Prize | 0.9 s | 7.3 | 2.1 | 11 | 0% |
+| 21 | Working In Reverse | ∞ | 703.1 | 896.4 | 2000 | 30% |
+| 23 | Who Does The Dirty Work? | 36.3 s | 140.6 | 121.0 | 367 | 0% |
+| 24 | Remember Where You Put It | 3.8 s | 14.4 | 9.5 | 31 | 0% |
+| 26 | How Many Ways To Skin An Ogre? | 5.0 s | 26.7 | 14.5 | 51 | 0% |
+| 27 | Boulders Care Nothing For Loot | 50.7 s | 435.2 | 277.2 | 876 | 0% |
+| 28 | Line 'Em Up! | 21.5 s | 309.4 | 595.7 | 2000 | 10% |
+| 29 | The Room That Looks Like EG | 14.7 s | 175.2 | 221.4 | 786 | 0% |
+| 31 | Those Pesky Arrow Traps | 3.3 s | 23.6 | 26.2 | 97 | 0% |
+
+Moyenne **108,9 → 75,1** ; **24/27** niveaux dans la cible. Pire cas en générations : **niveau 21
+« Working In Reverse », 703,1 (σ 896,4), 30 % d'échecs**.

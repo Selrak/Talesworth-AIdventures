@@ -32,6 +32,8 @@ VERSIONS = [
      ["m5_cache_worst3.json"]),
     ("M6", "Mutation locale", "m6_local.json",
      "Une mutation sur deux déplace l'objet vers une case à 2 pas ou moins.", None),
+    ("M7", "Redémarrage après 120 générations sans progrès", "m7_restart120.json",
+     "Toute la population, élites comprises, repart de zéro quand le meilleur score stagne.", None),
 ]
 
 
