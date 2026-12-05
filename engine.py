@@ -217,6 +217,8 @@ class GameEngine:
             return False
 
         tile = self.map_data.get_tile(row, col)
+        if getattr(self, '_touched_tiles', None) is not None:
+            self._touched_tiles.add((row, col))  # M10: restored by the next fast reset
         tile.tile_type = 'one_way_gate'
         # Ensure the gate is open when placed. This is crucial for the reset logic.
         tile.blocked = False
@@ -290,10 +292,31 @@ class GameEngine:
         self.arrows.clear()
         self.gem_collected = False
 
-    def reset_level(self):
+    def _mutable_tile_positions(self):
+        """Tiles a run can modify: doors, ogres, axes, one-way gates from the map (M10).
+
+        Tiles where the user places a one-way gate are tracked separately in _touched_tiles.
+        """
+        if getattr(self, '_base_mutable', None) is None:
+            src = self._original_map_data
+            positions = set()
+            for group in (src.lever_doors, src.ogres, src.axes):
+                for tiles in group.values():
+                    positions.update(tiles)
+            for r in range(src.rows):
+                for c in range(src.cols):
+                    if src.get_tile(r, c).tile_type == 'one_way_gate':
+                        positions.add((r, c))
+            self._base_mutable = frozenset(positions)
+        return self._base_mutable
+
+    def reset_level(self, fast=False):
         """
         Resets the entire level to its initial state, reapplying any user placements.
         This is the correct method for a headless agent to call for a full reset.
+
+        fast=True (used by simulate_run, M10): instead of a full deep copy of the map, restore only
+        the tiles a run can modify (see _mutable_tile_positions) from the original map.
         """
         if self.verbose:
             print("Game engine: Full level reset.")
@@ -301,8 +324,16 @@ class GameEngine:
         # Preserve user placements before resetting everything else
         saved_placements = list(self.placed_items.items())
 
-        # Create a fresh, modifiable map from the original
-        self.map_data = copy.deepcopy(self._original_map_data)
+        if fast and getattr(self, '_fast_map', False):
+            orig = self._original_map_data
+            for r, c in self._mutable_tile_positions() | self._touched_tiles:
+                self.map_data.grid_data[r][c].__dict__ = orig.grid_data[r][c].__dict__.copy()
+            self._touched_tiles = set()
+        else:
+            # Create a fresh, modifiable map from the original
+            self.map_data = copy.deepcopy(self._original_map_data)
+            self._touched_tiles = set()
+            self._fast_map = fast
         
         # Reset all engine state
         self.state = GameState.EDITING
@@ -343,8 +374,11 @@ class GameEngine:
                 self.map_data.get_tile(*pos).is_open = False
 
         # Reset one-way gates: map-loaded start closed, user-placed start open
-        for r in range(self.map_data.rows):
-            for c in range(self.map_data.cols):
+        if getattr(self, '_fast_map', False):  # M10: only map gates and placed tiles can be gates
+            candidates = self._mutable_tile_positions() | {p for p, t in self.placed_items.items() if t == 'one_way_gate'}
+        else:
+            candidates = ((r, c) for r in range(self.map_data.rows) for c in range(self.map_data.cols))
+        for r, c in candidates:
                 tile = self.map_data.get_tile(r, c)
                 if tile.tile_type == 'one_way_gate':
                     # If it's a user-placed OWG, it starts open. Otherwise, it starts closed.
@@ -387,8 +421,9 @@ class GameEngine:
         Used for raycasting (Loot Distraction).
         Matches ActionScript 'LookForUnblockedFloor'.
         """
-        tile = self.map_data.get_tile(r, c)
-        if not tile: return False
+        md = self.map_data  # M10: inline get_tile (hot path)
+        if not (0 <= r < md.rows and 0 <= c < md.cols): return False
+        tile = md.grid_data[r][c]
 
         # AS Logic: Walls block vision
         if tile.tile_type == 'unwalkable': return False
@@ -455,8 +490,9 @@ class GameEngine:
         Boulders treat closed doors, closed gates, and walls as blocked.
         Boulders treat PITS as walkable (they fall in).
         """
-        tile = self.map_data.get_tile(r, c)
-        if not tile: return False
+        md = self.map_data  # M10: inline get_tile (hot path)
+        if not (0 <= r < md.rows and 0 <= c < md.cols): return False
+        tile = md.grid_data[r][c]
         
         # Walls
         if tile.tile_type == 'unwalkable': return False
@@ -479,8 +515,9 @@ class GameEngine:
 
     def is_tile_walkable(self, r, c) -> bool:
         # Standard movement walkability check
-        tile = self.map_data.get_tile(r, c)
-        if not tile: return False
+        md = self.map_data  # M10: inline get_tile (hot path)
+        if not (0 <= r < md.rows and 0 <= c < md.cols): return False
+        tile = md.grid_data[r][c]
         if tile.tile_type == 'unwalkable': return False
         if tile.blocked: return False # Closed one-way gate
         if tile.tile_type == 'lever_door' and not tile.is_open: return False
@@ -490,8 +527,9 @@ class GameEngine:
 
     def is_tile_walkable_for_arrow(self, r, c) -> bool:
         """Walkability check specifically for arrows."""
-        tile = self.map_data.get_tile(r, c)
-        if not tile: return False # Off map
+        md = self.map_data  # M10: inline get_tile (hot path)
+        if not (0 <= r < md.rows and 0 <= c < md.cols): return False
+        tile = md.grid_data[r][c] # Off map
 
         # Walls, closed doors, and shut gates block arrows
         if tile.tile_type == 'unwalkable': return False
@@ -978,6 +1016,8 @@ class GameEngine:
     
     def _dynamic_tile_positions(self):
         """Tiles whose state can change during a run (doors, one-way gates, ogres, axes)."""
+        if getattr(self, '_fast_map', False):  # M10: same set, without scanning the whole grid
+            return sorted(self._mutable_tile_positions() | {p for p, t in self.placed_items.items() if t == 'one_way_gate'})
         positions = set()
         for group in (self.map_data.lever_doors, self.map_data.ogres, self.map_data.axes):
             for tiles in group.values():
@@ -1016,7 +1056,7 @@ class GameEngine:
             A dictionary containing a detailed report of the simulation run.
         """
         # 1. Reset the engine to a clean, original state
-        self.reset_level()
+        self.reset_level(fast=True)
 
         # 2. Apply the AI's placement plan
         for item in placement_plan:

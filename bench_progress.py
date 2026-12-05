@@ -36,6 +36,8 @@ VERSIONS = [
      "Toute la population, élites comprises, repart de zéro quand le meilleur score stagne.", None),
     ("M9", "Simulation plus rapide", "m9_fastsim.json",
      "Regard vers les sacs sauté sans sac, signature d'état précalculée, moteur réutilisé.", None),
+    ("M10", "Réinitialisation partielle de la carte", "m10_fastreset.json",
+     "Entre deux parties, seules les cases qu'une partie peut modifier sont restaurées.", None),
 ]
 
 

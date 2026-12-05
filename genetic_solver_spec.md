@@ -668,3 +668,20 @@ Benchmark (`bench_results/m9_fastsim.json`) : CPU moyen par essai −25 à −35
 (hors cible : 21, 23 à 26,3 s, 27 à 35,9 s) ; moyenne **75,1 → 69,0** (le niveau 21 passe de 30 à
 20 % d'échecs, des essais lents tenant désormais dans les 60 s). Pire cas en générations : **niveau
 21 « Working In Reverse », 536,4 (σ 775,3), 20 % d'échecs**.
+
+### M10 — réinitialisation partielle de la carte (§3), adopté
+
+Profil du niveau 27 après M9 : la copie de la carte à chaque partie (~14 %) et la réinitialisation
+qui parcourt toute la grille dominent encore, plus 26 millions d'appels à `get_tile`. Une partie ne
+modifie que des cases connues d'avance : portes, ogres, haches, portes à sens unique de la carte, et
+cases où une porte à sens unique est posée (relevé exhaustif des affectations dans `engine.py`).
+Dans `simulate_run`, `reset_level(fast=True)` restaure seulement ces cases depuis la carte d'origine
+au lieu de recopier toute la carte, et la remise à zéro des portes à sens unique et la liste des
+cases dynamiques ne parcourent plus la grille. Les fonctions de déplacement et de vision accèdent
+directement à la grille. Le GUI garde la réinitialisation complète.
+
+Contrôle : rapports identiques sur 1 080 génomes, aussi en ordre mélangé (moteur réutilisé entre
+niveaux et génomes). Benchmark (`bench_results/m10_fastreset.json`) : **26/27** niveaux dans la
+cible (23 : 26,3 → 18,8 s ; 27 : 35,9 → 24,1 s) ; seul le 21 reste hors cible (53,6 s, 0 % d'échecs) ;
+plus aucun échec sur les 270 essais ; moyenne **69,0 → 53,3**. Pire cas en générations : **niveau 27
+« Boulders Care Nothing For Loot », 435,2 (σ 277,2), 0 % d'échecs**.
