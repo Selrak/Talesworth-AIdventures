@@ -411,6 +411,8 @@ class GameEngine:
         Checks 4 directions (N, E, S, W) for visible loot.
         Returns direction string ('up', 'right', 'down', 'left') if distracted, else None.
         """
+        if not self.active_loot:  # M9: nothing to see, skip the four raycasts
+            return None
         directions = ['up', 'right', 'down', 'left'] # 0, 1, 2, 3 in AS
         deltas = {
             'up': (-1, 0),
@@ -988,10 +990,7 @@ class GameEngine:
 
     def _state_signature(self, dynamic_tiles):
         """Hashable snapshot of everything that determines the rest of the run."""
-        tiles = tuple(
-            (t.tile_type, t.group_id, t.is_open, t.blocked, t.is_alive)
-            for t in (self.map_data.get_tile(r, c) for r, c in dynamic_tiles)
-        )
+        tiles = tuple((t.tile_type, t.group_id, t.is_open, t.blocked, t.is_alive) for t in dynamic_tiles)
         return (
             self.questy_pos, self.questy_entry_direction, self.questy_facing_direction,
             tuple(self.inventory), self.held_axe, frozenset(self.active_loot), self.gem_collected,
@@ -1038,7 +1037,8 @@ class GameEngine:
         # Loop detection: the engine is deterministic, so if the complete game state repeats,
         # the run is an infinite loop. Stop right away instead of simulating up to max_ticks.
         # The outcome is reported exactly like a max_ticks timeout (same cause prefix).
-        dynamic_tiles = self._dynamic_tile_positions()
+        # M9: resolve the dynamic tiles once (map_data is fixed for the whole run after start).
+        dynamic_tiles = [self.map_data.get_tile(r, c) for r, c in self._dynamic_tile_positions()]
         seen_states = set()
         loop_detected = False
 

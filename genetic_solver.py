@@ -109,10 +109,21 @@ def _copy_genome(genome):
     """Genes are flat dicts of str/int: copying each dict is a full deep copy (M3, faster)."""
     return [dict(g) for g in genome]
 
+_WORKER = {}  # M9: per-process engine reuse (and level sent once to each pool worker)
+
+def _init_worker(engine_class, level_data):
+    _WORKER['level'] = (engine_class, level_data)
+
 def evaluate_genome_worker(args):
     """A wrapper to call the simulation for a single genome."""
     engine_class, level_data, genome, verbose = args
-    engine = engine_class(level_data, verbose=False)
+    if level_data is None:  # pool started with _init_worker: the level was sent once
+        engine_class, level_data = _WORKER['level']
+    key = (engine_class, id(level_data))
+    if _WORKER.get('key') != key:
+        _WORKER['key'], _WORKER['engine'] = key, engine_class(level_data, verbose=False)
+    engine = _WORKER['engine']
+    engine.placed_items.clear()  # reset_level would otherwise re-apply the previous genome's items
     
     placement_plan = []
     for g in genome:
@@ -207,7 +218,9 @@ class GeneticSolver:
             log_and_print(f"--- Starting Genetic Solver (Trap Puzzle Mode: {self.is_trap_puzzle}) ---")
 
             report_cache = {}
-            with (multiprocessing.Pool() if parallel else contextlib.nullcontext()) as pool:
+            pool_ctx = (multiprocessing.Pool(initializer=_init_worker, initargs=(self.engine_class, self.level_data))
+                        if parallel else contextlib.nullcontext())
+            with pool_ctx as pool:
                 map_fn = pool.map if parallel else (lambda f, xs: [f(x) for x in xs])
                 for generation in range(self.GENERATIONS):
                     # 1. Evaluate Fitness
@@ -218,7 +231,10 @@ class GeneticSolver:
                     for key, genome in zip(keys, population):
                         if key not in report_cache and key not in todo:
                             todo[key] = genome
-                    work_args = [(self.engine_class, self.level_data, genome, self.verbose) for genome in todo.values()]
+                    if parallel:  # the pool workers already hold the level (_init_worker)
+                        work_args = [(None, None, genome, self.verbose) for genome in todo.values()]
+                    else:
+                        work_args = [(self.engine_class, self.level_data, genome, self.verbose) for genome in todo.values()]
                     if work_args:
                         for key, report in zip(todo, map_fn(evaluate_genome_worker, work_args)):
                             if DISTANCE_MODE != 'bfs':

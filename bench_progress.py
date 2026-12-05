@@ -34,6 +34,8 @@ VERSIONS = [
      "Une mutation sur deux déplace l'objet vers une case à 2 pas ou moins.", None),
     ("M7", "Redémarrage après 120 générations sans progrès", "m7_restart120.json",
      "Toute la population, élites comprises, repart de zéro quand le meilleur score stagne.", None),
+    ("M9", "Simulation plus rapide", "m9_fastsim.json",
+     "Regard vers les sacs sauté sans sac, signature d'état précalculée, moteur réutilisé.", None),
 ]
 
 

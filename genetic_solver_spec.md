@@ -652,3 +652,19 @@ départ sur le niveau 21 est infirmée : rien n'y gagne à préserver l'ordre de
 Bruit de mesure : le niveau 28 donne 24,2 s puis 28,3 s avec le même code et les mêmes graines
 (temps CPU ±15 % selon le type de cœur, performant ou efficace, et la chauffe). Près du seuil de
 25 s, « dans la cible » est en partie aléatoire ; on regarde aussi le total d'essais sous 25 s.
+
+### M9 — simulation plus rapide (§3), adopté
+
+Profil (niveau 21, 60 générations) : 89 % du temps dans `simulate_run`. Trois changements sans effet
+sur le comportement : (1) le regard de Questy vers les sacs (4 lancers de rayon par tick) est sauté
+quand il ne reste aucun sac ; (2) la signature d'état de M1 lit une liste de cases résolue une fois
+par partie au lieu de `get_tile` à chaque tick ; (3) un même moteur est réutilisé d'un génome à
+l'autre (placements vidés avant `reset_level`), et en mode GUI le niveau est envoyé une seule fois
+à chaque worker du pool (`initializer`) au lieu d'une fois par génome.
+
+Contrôle : rapports identiques sur 1 080 génomes aléatoires (tous niveaux) avant / après.
+Benchmark (`bench_results/m9_fastsim.json`) : CPU moyen par essai −25 à −35 % sur les niveaux lents
+(27 : 27,6 → 20,4 s ; 23 : 16,9 → 12,3 s ; 28 : 17,8 → 15,1 s) ; **24/27** niveaux dans la cible
+(hors cible : 21, 23 à 26,3 s, 27 à 35,9 s) ; moyenne **75,1 → 69,0** (le niveau 21 passe de 30 à
+20 % d'échecs, des essais lents tenant désormais dans les 60 s). Pire cas en générations : **niveau
+21 « Working In Reverse », 536,4 (σ 775,3), 20 % d'échecs**.
