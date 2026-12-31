@@ -168,7 +168,7 @@ class GeneticSolver:
         self._nearby_tiles = {t: [u for u in self.walkable_tiles if 0 < abs(u[0] - t[0]) + abs(u[1] - t[1]) <= 2]
                               for t in self.walkable_tiles}
         self.exit_tile = self.level_data.next_map_tile
-        self.has_gem = bool(self.level_data.gems) 
+        self.has_gem = bool(self.level_data.gems) and not self.level_data.gem_unreachable
         self.progress_callback = progress_callback
         
         # Novelty Archive to prevent loops/repetitive strategies
@@ -528,7 +528,8 @@ class GeneticSolver:
                     is_special = (r, c) == self.level_data.start_tile or \
                                  (r, c) == self.level_data.next_map_tile or \
                                  (r, c) == self.level_data.gate_tile or \
-                                 (r, c) == self.level_data.key_tile
+                                 (r, c) == self.level_data.key_tile or \
+                                 any(t[:2] == (r, c) for t in self.level_data.thieves)
                     if not is_special:
                         tiles.append((r, c))
         return tiles
@@ -538,7 +539,7 @@ def main():
     Main function to run the genetic solver on all original levels,
     log the results, and generate a summary report.
     """
-    EXCLUDED_LEVELS = {19, 22, 25, 30, 32, 33}
+    EXCLUDED_LEVELS = {19, 25, 30, 33}
     RUNS_DIR = Path(__file__).parent / "solver_runs"
     REPORT_FILE = Path(__file__).parent / "solver_overall_report.txt"
 

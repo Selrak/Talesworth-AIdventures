@@ -22,6 +22,13 @@ class Arrow:
         self.direction = direction
         self.is_destroyed = False
 
+class Thief:
+    """The rogue of levels 22 and 32: moves like Questy, with his own interactions."""
+    def __init__(self, r, c, direction):
+        self.pos = (r, c)
+        self.direction = direction
+        self.arrived = False  # has just reached his tile (False: at the start, or waiting)
+
 class GameEngine:
     def __init__(self, map_data: MapData, verbose: bool = False):
         # Store the original map data to allow for proper resets.
@@ -51,6 +58,11 @@ class GameEngine:
         # Arrows: list of Arrow objects
         self.arrows: list[Arrow] = []
 
+        # Thieves still in play, and whether they were all dead when Questy unlocked the gate
+        self.thieves: list[Thief] = []
+        self.thief_dead_at_gate: bool | None = None
+        self.questy_waiting = False  # walled in, waiting for a door to open
+
         # Placed items tracker (must be initialized before _reset_transient_mechanics)
         self.placed_items = {}
 
@@ -69,7 +81,10 @@ class GameEngine:
         self.event_log = []
 
     def _initialize_boulders(self):
-        """Sets up the initial state and direction of boulders."""
+        """Sets up the initial state and direction of boulders and thieves."""
+        self.thieves = [Thief(*t) for t in self._original_map_data.thieves]
+        self.thief_dead_at_gate = None
+        self.questy_waiting = False
         self.boulders.clear()
         # Iterate over the original boulder positions from the source map data
         for r, c, direction in self._original_map_data.boulders:
@@ -108,7 +123,7 @@ class GameEngine:
             return False
 
         # New: Cannot place on a boulder's starting tile
-        boulder_start_positions = { (r, c) for r, c, _ in self.map_data.boulders }
+        boulder_start_positions = { (r, c) for r, c, _ in self.map_data.boulders + self.map_data.thieves }
         if (row, col) in boulder_start_positions:
             return False
 
@@ -309,7 +324,11 @@ class GameEngine:
         if getattr(self, '_base_mutable', None) is None:
             src = self._original_map_data
             positions = set()
-            for group in (src.lever_doors, src.ogres, src.axes):
+            groups = [src.lever_doors, src.ogres, src.axes]
+            if src.thieves:  # a thief removes plates and gems
+                groups.append(src.plates)
+                positions.update(src.gems)
+            for group in groups:
                 for tiles in group.values():
                     positions.update(tiles)
             for r in range(src.rows):
@@ -391,7 +410,7 @@ class GameEngine:
                 tile = self.map_data.get_tile(r, c)
                 if tile.tile_type == 'one_way_gate':
                     # If it's a user-placed OWG, it starts open. Otherwise, it starts closed.
-                    tile.blocked = not ((r, c) in self.placed_items and self.placed_items[(r, c)] == 'one_way_gate')
+                    tile.blocked = not (self.placed_items.get((r, c)) == 'one_way_gate' or (r, c) in self.map_data.open_gates)
 
         # Revive all ogres (Now handles lists of positions for each ID)
         for ogre_list in self.map_data.ogres.values():
@@ -425,7 +444,7 @@ class GameEngine:
         if self.verbose:
             print(f"  [Arrow]: Fired from shooter at ({r},{c}), arrow starts at ({start_r},{start_c}) traveling '{arrow_travel_direction}'.")
 
-    def is_tile_walkable_for_vision(self, r, c) -> bool:
+    def is_tile_walkable_for_vision(self, r, c, has_key=None) -> bool:
         """
         Used for raycasting (Loot Distraction).
         Matches ActionScript 'LookForUnblockedFloor'.
@@ -441,7 +460,7 @@ class GameEngine:
         if tile.tile_type == 'lever_door' and not tile.is_open: return False
         
         # Gates block vision UNLESS we have the key
-        if tile.tile_type == 'gate' and 'key' not in self.inventory: return False
+        if tile.tile_type == 'gate' and not ('key' in self.inventory if has_key is None else has_key): return False
         
         # One-way gates block vision if they are already shut (blocked)
         # Note: AS oneWayGateMC sets "blocked=true" when shut.
@@ -449,7 +468,95 @@ class GameEngine:
         
         return True
 
-    def _choose_direction(self, r, c, heading, tile):
+    def _is_walled_in(self, r, c, has_key):
+        return not any(self.is_tile_walkable(r + dr, c + dc, has_key) for dr, dc in DELTAS.values())
+
+    def _arrows_met_by_boulders(self):
+        """A boulder rolling onto an arrow's tile stops it (otherwise they would cross unharmed)."""
+        if self.arrows and self.boulders:
+            boulders = {pos for pos, _ in self.boulders}
+            self.arrows = [a for a in self.arrows if a.pos not in boulders]
+
+    def _walked_into_arrow(self, pos):
+        """True, and the arrow is spent, if someone just stepped onto an arrow's tile."""
+        for arrow in self.arrows:
+            if arrow.pos == pos:
+                self.arrows.remove(arrow)
+                return True
+        return False
+
+    def _thief_moves(self):
+        """Directions the thieves will take this tick (None: he waits), from the current state."""
+        moves = []
+        for thief in self.thieves:
+            r, c = thief.pos
+            direction = None
+            if thief.arrived:
+                direction = self._check_loot_distraction(r, c, thief.direction, has_key=False)
+            if direction is None:
+                direction = self._choose_direction(r, c, thief.direction, self.map_data.get_tile(r, c), has_key=False)
+            moves.append(direction)
+        return moves
+
+    def _move_thieves(self, moves):
+        """
+        Moves the thieves and applies their interactions (AnimatedTileData.as, tileID 243). They take
+        loot bags and gems, flip levers, shut one-way gates and remove plates without firing. No key,
+        no weapon. They die from ogres and pits here, from boulders and arrows in the collision checks.
+        """
+        remaining = []
+        for thief, direction in zip(self.thieves, moves):
+            thief.arrived = direction is not None
+            if direction is None:
+                remaining.append(thief)
+                continue
+            thief.direction = direction
+            r, c = thief.pos[0] + DELTAS[direction][0], thief.pos[1] + DELTAS[direction][1]
+            tile = self.map_data.get_tile(r, c)
+            if tile.tile_type == 'ogre' and tile.is_alive:
+                self.event_log.append("THIEF_DIED_OGRE")
+                continue
+            thief.pos = (r, c)
+            if self._walked_into_arrow(thief.pos):
+                self.event_log.append("THIEF_DIED_ARROW")
+                continue
+            if tile.tile_type == 'pit':
+                self.event_log.append("THIEF_DIED_PIT")
+                continue
+            if thief.pos == self.map_data.thief_exit:
+                self.event_log.append("THIEF_ESCAPED")
+                continue
+            if thief.pos in self.active_loot:
+                self.active_loot.remove(thief.pos)
+                self.event_log.append(f"THIEF_LOOT_{r}_{c}")
+            elif tile.tile_type == 'gem' and not self.gem_collected:
+                tile.tile_type = 'walkable'
+                self.event_log.append("THIEF_GEM")
+            elif tile.tile_type == 'plate':
+                tile.tile_type, tile.group_id = 'walkable', None
+                self.event_log.append(f"THIEF_PLATE_{r}_{c}")
+            elif tile.tile_type == 'one_way_gate':
+                tile.blocked = True
+                self.event_log.append(f"THIEF_GATE_{r}_{c}")
+            elif tile.tile_type == 'lever':
+                for door in self.map_data.lever_doors.get(tile.group_id, []):
+                    door_tile = self.map_data.get_tile(*door)
+                    door_tile.is_open = not door_tile.is_open
+                self.event_log.append(f"THIEF_LEVER_{tile.group_id}")
+            remaining.append(thief)
+        self.thieves = remaining
+        self._crush_thieves()
+
+    def _crush_thieves(self):
+        """Removes the thieves standing where a boulder is."""
+        if not self.thieves: return
+        boulders = {pos for pos, _ in self.boulders}
+        alive = [t for t in self.thieves if t.pos not in boulders]
+        if len(alive) < len(self.thieves):
+            self.event_log.append("THIEF_DIED_BOULDER")
+            self.thieves = alive
+
+    def _choose_direction(self, r, c, heading, tile, has_key=None):
         """
         Questy's movement when no loot attracts him (AnimatedTileData.as, GoForward):
         straight ahead; if blocked with both sides open, the tile's arrow (a 4-way arrow turns right
@@ -458,7 +565,7 @@ class GameEngine:
         """
         def is_open(d):
             dr, dc = DELTAS[d]
-            return self.is_tile_walkable(r + dr, c + dc)
+            return self.is_tile_walkable(r + dr, c + dc, has_key)
 
         if is_open(heading):
             return heading
@@ -476,7 +583,7 @@ class GameEngine:
             return left
         return back if is_open(back) else None
 
-    def _check_loot_distraction(self, r, c):
+    def _check_loot_distraction(self, r, c, facing=None, has_key=None):
         """
         Replicates AnimatedTileData.as logic.
         Checks 4 directions (N, E, S, W) for visible loot.
@@ -489,6 +596,7 @@ class GameEngine:
         """
         if not self.active_loot:  # M9: nothing to see, skip the four raycasts
             return None
+        if facing is None: facing = self.questy_facing_direction
         directions = ['up', 'right', 'down', 'left'] # 0, 1, 2, 3 in AS
         deltas = {
             'up': (-1, 0),
@@ -506,7 +614,7 @@ class GameEngine:
             dist = 1
             
             # Raycast
-            while self.is_tile_walkable_for_vision(curr_r, curr_c):
+            while self.is_tile_walkable_for_vision(curr_r, curr_c, has_key):
                 tile = self.map_data.get_tile(curr_r, curr_c)
                 
                 # Check for loot
@@ -525,12 +633,12 @@ class GameEngine:
                 
         if not closest:
             return None
-        if self.questy_facing_direction in closest:
-            return self.questy_facing_direction
+        if facing in closest:
+            return facing
         if len(closest) == 1:
             return closest[0]
         arrow = self.map_data.get_tile(r, c).arrow_tile
-        if arrow and self.is_tile_walkable(r + deltas[arrow][0], c + deltas[arrow][1]):
+        if arrow and self.is_tile_walkable(r + deltas[arrow][0], c + deltas[arrow][1], has_key):
             return arrow
         return None
 
@@ -563,15 +671,15 @@ class GameEngine:
         
         return True
 
-    def is_tile_walkable(self, r, c) -> bool:
-        # Standard movement walkability check
+    def is_tile_walkable(self, r, c, has_key=None) -> bool:
+        # Standard movement walkability check (has_key: None = Questy, False for a thief)
         md = self.map_data  # M10: inline get_tile (hot path)
         if not (0 <= r < md.rows and 0 <= c < md.cols): return False
         tile = md.grid_data[r][c]
         if tile.tile_type == 'unwalkable': return False
         if tile.blocked: return False # Closed one-way gate
         if tile.tile_type == 'lever_door' and not tile.is_open: return False
-        if tile.tile_type == 'gate' and 'key' not in self.inventory: return False
+        if tile.tile_type == 'gate' and not ('key' in self.inventory if has_key is None else has_key): return False
         # Pits are considered "walkable" so Questy can enter them. The interaction check handles the death.
         return True
 
@@ -799,6 +907,13 @@ class GameEngine:
                     if self.verbose: print(f"  [Arrow]: Hit Questy at {arrow.pos}!")
                     break
 
+                # Thief collision
+                if any(t.pos == arrow.pos for t in self.thieves):
+                    self.thieves = [t for t in self.thieves if t.pos != arrow.pos]
+                    arrow.is_destroyed = True
+                    self.event_log.append("THIEF_DIED_ARROW")
+                    break
+
                 # Ogre collision
                 target_tile = self.map_data.get_tile(*arrow.pos)
                 if target_tile and target_tile.tile_type == 'ogre' and target_tile.is_alive:
@@ -835,6 +950,8 @@ class GameEngine:
 
         # --- 0. Move Boulders & Check for Immediate Collision ---
         self._move_boulders()
+        self._arrows_met_by_boulders()
+        self._crush_thieves()
         if self._check_boulder_collisions():
             return # Questy was crushed, stop the tick
 
@@ -845,6 +962,8 @@ class GameEngine:
 
         r, c = self.questy_pos
         current_tile = self.map_data.get_tile(r, c)
+        # Thieves decide on the same state as Questy, then move just before him.
+        thief_moves = self._thief_moves() if self.thieves else []
 
         # --- 1. Handle the very first move ---
         # On the first tick, Questy has no entry_direction. His move is determined
@@ -856,14 +975,14 @@ class GameEngine:
         else:
             # --- Pre-Move Interaction Check (AS3 "UpdateLocation" logic) ---
             # The original game checks for plate triggers on the tile Questy is *leaving*.
-            if current_tile.tile_type == 'plate' and current_tile.group_id is not None:
+            if current_tile.tile_type == 'plate' and current_tile.group_id is not None and not self.questy_waiting:
                 if current_tile.group_id in self.map_data.shooters:
                     for shooter_pos in self.map_data.shooters[current_tile.group_id]:
                         self._fire_arrow(shooter_pos)
                     self.event_log.append(f"TRIGGERED_PLATE_{current_tile.group_id}")
 
             # --- 2. Loot Distraction Check (Priority Over Normal AI) ---
-            distraction_dir = self._check_loot_distraction(r, c)
+            distraction_dir = None if self.questy_waiting else self._check_loot_distraction(r, c)
             
             exit_direction = None
             
@@ -874,6 +993,12 @@ class GameEngine:
                 # --- 3. Standard movement ---
                 exit_direction = self._choose_direction(r, c, self.questy_facing_direction, current_tile)
                 if exit_direction is None:
+                    # Walled in: like the original, wait for a door to open, as long as something
+                    # else is moving. A junction without an arrow freezes him for good.
+                    if self._is_walled_in(r, c, None) and (self.thieves or self.boulders or self.arrows):
+                        self.questy_waiting = True
+                        self._move_thieves(thief_moves)
+                        return
                     self.status_message = "Stuck!"
                     self.state = GameState.LOST
                     return
@@ -882,6 +1007,7 @@ class GameEngine:
             self.state = GameState.LOST
             return
 
+        self.questy_waiting = False
         self.questy_facing_direction = exit_direction
         
         # Check Win Condition
@@ -899,6 +1025,9 @@ class GameEngine:
             self.state = GameState.WON
             return
 
+        if self.thieves:
+            self._move_thieves(thief_moves)
+
         # Execute Move
         nr, nc = self.questy_pos
         if exit_direction == 'up': nr -= 1; self.questy_entry_direction = 'down'
@@ -907,6 +1036,10 @@ class GameEngine:
         elif exit_direction == 'right': nc += 1; self.questy_entry_direction = 'left'
         
         self.questy_pos = (nr, nc)
+        if self._walked_into_arrow(self.questy_pos):
+            self.state = GameState.LOST
+            self.status_message = "Shot by an arrow!"
+            return
         
         # Interactions
         self._check_interactions()
@@ -927,6 +1060,9 @@ class GameEngine:
             self.state = GameState.LOST
             self.event_log.append("DIED_PIT")
             return
+
+        if (r, c) == self.map_data.gate_tile and self._original_map_data.thieves:
+            self.thief_dead_at_gate = not self.thieves
 
         if (r, c) == self.map_data.key_tile and 'key' not in self.inventory:
             self.inventory.append('key')
@@ -1039,7 +1175,8 @@ class GameEngine:
             tuple(self.inventory), self.held_axe, frozenset(self.active_loot), self.gem_collected,
             tuple(self.boulders),
             tuple((a.pos, a.direction) for a in self.arrows if not a.is_destroyed),
-            tiles,
+            tiles, self.questy_waiting,
+            tuple((t.pos, t.direction, t.arrived) for t in self.thieves),
         )
 
     def simulate_run(self, placement_plan: list[dict], max_ticks: int = 2000):
@@ -1118,5 +1255,6 @@ class GameEngine:
             'path_history': path_history,
             'has_gate_key': 'key' in self.inventory,
             'items_triggered': self.items_triggered_count,
-            'event_log': self.event_log
+            'event_log': self.event_log,
+            'thief_dead': self.thief_dead_at_gate,
         }

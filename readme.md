@@ -29,6 +29,9 @@ Possible colors for groups (ogre+axe, door+lever) are the usual 6: magenta, cyan
 Game dynamics:
 Loot bags: Questy is lured by the closest bag he can see in a straight line. If several are equally close, he keeps going when one of them is straight ahead, otherwise he follows the tile's arrow (no arrow: normal movement).
 Arrows and boulders: an arrow that hits a boulder is lost, the boulder keeps rolling.
+Someone walking onto an arrow's tile is hit, and a boulder rolling onto an arrow stops it.
+The thief (levels 22 and 32) moves like Questy, at the same speed, and is lured by loot bags. He takes bags and gems, flips levers, shuts one-way gates and removes plates without firing them. He cannot use the key or an axe. Pits, ogres, arrows and boulders kill him; Questy and he do not hurt each other. In level 22, the GUI remembers whether he was dead when Questy reached the gate (last win): if he survived, he is back in level 32, takes the gem on his second step and can escape through a side door; if he died, he is gone and the one-way gate to that door is shut.
+Questy (or the thief) walled in on all sides waits for a door to open.
 Rules checked against the original code are covered by test_engine_rules.py.
 
 Questy decides his next move based on the *current* state of his neighboring tiles. He does not store a predefined path; he reacts to the world step-by-step.
@@ -65,7 +68,9 @@ The list of possible tile keys is:
 - D for lever door tiles; door Dn is toggled by any lever in group n.
 - E for lever tiles; level En toggles any door in group  n.
 - B for boulders, Bx with x = n, e, s, w standing for north, east, south, west : this boulder starts to roll in the x direction.
-- → for OWGs
+- → for OWGs (shut at the start); →o for one that starts open
+- R for the thief, Rx with x = n, e, s, w: the direction he starts in
+- V for the side door the thief escapes through
 
 Levels are described programatically in level.py where they can also be loaded from files that are parsed according to this key above. level.py also allows to load the original levels from the game (stored in memory there).
 The game logic runs in engine.py, which can fully run one level given any loot bags / one way gates placements.

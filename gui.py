@@ -44,7 +44,7 @@ COLOR_STATS_BG = "#2F2F2F"
 LEVER_DOOR_COLORS = ["#FF00FF", "#FFFF00", "#00FFFF", "#0000FF", "#FF0000", "#00FF00"]
 OGRE_AXE_COLORS = ["#00FF00", "#FF0000", "#0000FF", "#FFFF00", "#00FFFF", "#FF00FF"] # GRBYCM
 ICON_DISPLAY_MAP = {'key': '🔑'}
-CONFIG_FILE = "gui_config.json"
+CONFIG_FILE = os.environ.get("TA_GUI_CONFIG", "gui_config.json")
 
 # --- Window Geometry Helpers (inspired by your provided example) ---
 _GEOM_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
@@ -122,7 +122,7 @@ class GameGUI:
                     level_num = int(match.group(1))
                     if 1 <= level_num <= len(ORIGINAL_LEVELS):
                         level_string = ORIGINAL_LEVELS[level_num - 1]
-                        map_data = load_as3_level(level_string)
+                        map_data = load_as3_level(level_string, self.config.get("thief_dead", False))
                     else:
                         print(f"Error: Original level number {level_num} is out of range (1-{len(ORIGINAL_LEVELS)}).")
                 except (ValueError, IndexError):
@@ -242,6 +242,17 @@ class GameGUI:
             self.images['down'] = ImageTk.PhotoImage(base_image.rotate(90, expand=True))
         except FileNotFoundError:
             if self.engine.verbose: print("GUI : Warning: graphics/Questy.png not found. Using placeholders.")
+
+        # Load Thief Images (drawn facing left, like Questy)
+        try:
+            thief_img = Image.open("graphics/thief.png").convert("RGBA")
+            thief_img.thumbnail((TILE_SIZE - 4, TILE_SIZE - 4), Image.Resampling.LANCZOS)
+            self.images['thief_left'] = ImageTk.PhotoImage(thief_img)
+            self.images['thief_right'] = ImageTk.PhotoImage(thief_img.transpose(Image.FLIP_LEFT_RIGHT))
+            self.images['thief_up'] = ImageTk.PhotoImage(thief_img.rotate(-90, expand=True))
+            self.images['thief_down'] = ImageTk.PhotoImage(thief_img.rotate(90, expand=True))
+        except FileNotFoundError:
+            if self.engine.verbose: print("GUI : Warning: graphics/thief.png not found. The thief will be text.")
 
         # Load Loot Bag + Red Tinted Version for invalid placement
         try:
@@ -941,9 +952,17 @@ class GameGUI:
                 self.root.after(int(1000 / self.play_speed), self.game_loop)
             else:
                 # Simulation finished (Won/Lost)
+                self._record_thief_outcome()
                 self._refresh_gui_state()
                 # As requested, reset the game automatically after 1 second
                 self.root.after(1000, self.reset_game)
+
+    def _record_thief_outcome(self):
+        """The thief's fate in the last win of level 22 decides whether he returns in level 32."""
+        if (self.engine.state == GameState.WON and self.current_level_identifier == "original-level-22"
+                and self.engine.thief_dead_at_gate is not None):
+            self.config["thief_dead"] = self.engine.thief_dead_at_gate
+            self._schedule_save()
 
     def toggle_genetic_solver(self, event=None):
         """Starts or stops the genetic solver."""
@@ -1258,7 +1277,7 @@ class GameGUI:
         level_names = self._get_original_level_names()
         if self.engine.verbose: print(f"GUI: Loading original level '{level_names[index]}'")
         
-        new_map_data = load_as3_level(level_string)
+        new_map_data = load_as3_level(level_string, self.config.get("thief_dead", False))
         self.engine = GameEngine(new_map_data, verbose=self.engine.verbose)
         self.current_level_identifier = f"original-level-{index + 1}"
         self._set_current_level_name()
@@ -1552,7 +1571,7 @@ class GameGUI:
                 if tile.tile_type == 'shooter' and 'shooter' in self.images:
                     # Rotate the shooter image based on its firing side
                     shooter_img = self.images['shooter']
-                    if tile.firing_side:
+                    if tile.firing_side and f'shooter_{tile.firing_side}' not in self.images:
                         rotation_map = {'up': 0, 'right': -90, 'down': 180, 'left': 90}
                         angle = rotation_map.get(tile.firing_side, 0)
                         # We need to rotate the source PIL image and create a new PhotoImage
@@ -1573,6 +1592,15 @@ class GameGUI:
                     }
                     char = '↻' if tile.arrow_four_way else arrow_map.get(tile.arrow_tile)
                     if char: self.canvas.create_text(cx, cy, text=char, font=("Helvetica", TILE_SIZE//2, "bold"), fill="#333333")
+
+        # Draw Thieves
+        for thief in self.engine.thieves:
+            tx, ty = thief.pos[1] * TILE_SIZE + TILE_SIZE/2, thief.pos[0] * TILE_SIZE + TILE_SIZE/2
+            thief_img = self.images.get(f'thief_{thief.direction}')
+            if thief_img:
+                self.canvas.create_image(tx, ty, image=thief_img)
+            else:
+                self.canvas.create_text(tx, ty, text="R", font=("Helvetica", TILE_SIZE//2, "bold"), fill="#2F6FD6")
 
         # Draw Boulders
         if 'boulder' in self.images and self.engine.boulders:

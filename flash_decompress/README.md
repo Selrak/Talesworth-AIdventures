@@ -37,6 +37,10 @@ $FFDEC -export script,image,shape,sprite,text,binaryData flash_decompress/export
 $FFDEC -format sprite:svg -selectid 202 -export sprite /tmp/floor $SWF
 cp /tmp/floor/DefineSprite_202_floor01_01MC/1.svg flash_decompress/export_floor/1.svg
 
+# thief (rogueMCAnim, frame 1)
+$FFDEC -format sprite:png -selectid 339 -export sprite /tmp/thief $SWF
+mkdir -p flash_decompress/export_thief && cp /tmp/thief/*rogueMCAnim*/1.png flash_decompress/export_thief/1.png
+
 python3 flash_decompress/extract_levels.py \
     flash_decompress/export/scripts/customClasses/UI/GameContainer.as graphics/original_levels.py
 python3 flash_decompress/build_graphics.py
@@ -51,7 +55,14 @@ python3 flash_decompress/build_graphics.py
 | Level | What is missing |
 |---|---|
 | 19, 25, 30 (Bonus Rooms) | No nextMap tile; the goal is a treasure chest (icon 147). `load_as3_level` crashes |
-| 22, 32 | Rogue / thief (animated tile 243) |
+| 32, thief dead | Supported, but no solution found (see "Collisions" below) |
 | 33 The Dragon's Domain | Dragon (animated 247), magic sword (icon 174), 8 treasure chests, no nextMap |
 | 18, 24, 29 | Decorative bonus-room signs (148/149), ignored, harmless |
 | all with gems | Gems are emerald (130), ruby (131) or sapphire (132); the GUI draws them all with `183.png` (emerald) |
+
+## Collisions: known difference
+The original moves everything smoothly and tests hitbox overlap on every frame; the Python engine
+moves tile by tile and tests shared tiles. A boulder turning off a row still shields it for a
+moment in the original, not here. This matters in level 32 when the thief is dead: Questy has to
+follow the boulder along row 9, and is shot after the last plate. About 3 million targeted runs
+found no win. With the thief alive the level is solved (he removes the plates).

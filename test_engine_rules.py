@@ -108,5 +108,137 @@ class ArrowVersusBoulder(unittest.TestCase):
         self.assertEqual(e.boulders, [((1, 4), 'left')])
 
 
+class CrossingArrows(unittest.TestCase):
+    def test_boulder_rolling_onto_an_arrow_stops_it(self):
+        e = GameEngine(open_map(5, 9))
+        e.state = GameState.RUNNING
+        e.questy_pos, e.questy_facing_direction, e.questy_entry_direction = (4, 0), 'right', 'left'
+        e.boulders = [((1, 3), 'right')]
+        e.arrows = [Arrow(1, 4, 'left')]
+        e.tick()
+        self.assertEqual((e.arrows, e.boulders), ([], [((1, 4), 'right')]))
+
+    def test_questy_stepping_onto_an_arrow_is_shot(self):
+        e = GameEngine(open_map(5, 9))
+        e.state = GameState.RUNNING
+        e.questy_pos, e.questy_facing_direction, e.questy_entry_direction = (2, 1), 'right', 'left'
+        e.arrows = [Arrow(2, 5, 'left')]
+        e.tick()
+        self.assertEqual(e.state, GameState.LOST)
+
+
+class ThiefRules(unittest.TestCase):
+    """A corridor on row 1; the thief starts at (1, 1) heading right, Questy is parked on row 3."""
+    def engine(self, tiles=(), length=8, closed=()):
+        rows = {(r, c) for r in range(5) for c in range(length)}
+        free = {(1, c) for c in range(1, length)} | {(3, c) for c in range(length)}
+        m = open_map(5, length, rows - free | set(closed))
+        m.set_start_tile(3, 0)
+        m.set_next_map_tile(3, length - 1, 'right')
+        m.thieves = [(1, 1, 'right')]
+        for pos, kind, group in tiles:
+            t = m.get_tile(*pos)
+            t.tile_type, t.group_id = kind, group
+            registry = {'plate': m.plates, 'lever': m.levers, 'lever_door': m.lever_doors, 'ogre': m.ogres}.get(kind)
+            if registry is not None:
+                registry.setdefault(group, []).append(pos)
+            if kind == 'gem':
+                m.gems.add(pos)
+        e = GameEngine(m)
+        e.state = GameState.RUNNING
+        return e
+
+    def step(self, e, n=1):
+        for _ in range(n):
+            e._move_thieves(e._thief_moves())
+
+    def test_walks_and_turns_back_at_dead_end(self):
+        e = self.engine(length=4)
+        self.step(e, 3)
+        self.assertEqual((e.thieves[0].pos, e.thieves[0].direction), ((1, 2), 'left'))
+
+    def test_takes_gem_and_loot(self):
+        e = self.engine([((1, 2), 'gem', None)])
+        e.active_loot = {(1, 3)}
+        self.step(e, 2)
+        self.assertEqual(e.active_loot, set())
+        self.assertEqual(e.map_data.get_tile(1, 2).tile_type, 'walkable')
+        self.assertFalse(e.gem_collected)
+
+    def test_removes_plate_without_firing(self):
+        e = self.engine([((1, 2), 'plate', 0), ((1, 6), 'shooter', 0)])
+        e.map_data.shooters[0], e.map_data.get_tile(1, 6).firing_side = [(1, 6)], 'left'
+        self.step(e)
+        self.assertEqual(e.arrows, [])
+        self.assertEqual(e.map_data.get_tile(1, 2).tile_type, 'walkable')
+
+    def test_flips_lever_and_shuts_gate(self):
+        e = self.engine([((1, 2), 'lever', 0), ((3, 5), 'lever_door', 0), ((1, 3), 'one_way_gate', None)])
+        e.map_data.get_tile(1, 3).blocked = False
+        self.step(e, 2)
+        self.assertTrue(e.map_data.get_tile(3, 5).is_open)
+        self.assertTrue(e.map_data.get_tile(1, 3).blocked)
+
+    def test_deaths(self):
+        for kind, pos in (('pit', (1, 2)), ('ogre', (1, 2))):
+            e = self.engine([(pos, kind, 0)])
+            self.step(e)
+            self.assertEqual(e.thieves, [], kind)
+        e = self.engine()
+        e.boulders = [((1, 2), 'left')]
+        self.step(e)
+        self.assertEqual(e.thieves, [], 'boulder')
+        e = self.engine()
+        e.arrows = [Arrow(1, 4, 'left')]
+        e._move_arrows()
+        self.assertEqual((e.thieves, e.arrows), ([], []), 'arrow')
+
+    def test_escapes_by_the_side_door(self):
+        e = self.engine()
+        e.map_data.thief_exit = (1, 2)
+        self.step(e)
+        self.assertEqual((e.thieves, e.event_log), ([], ['THIEF_ESCAPED']))
+
+    def test_cannot_use_questys_key(self):
+        e = self.engine([((1, 2), 'gate', None)])
+        e.inventory = ['key']
+        self.step(e, 2)
+        self.assertEqual(e.thieves[0].pos, (1, 1))
+
+    def test_waits_in_his_cell_until_the_door_opens(self):
+        e = self.engine([((1, 2), 'lever_door', 0)])
+        self.step(e, 3)
+        self.assertEqual(e.thieves[0].pos, (1, 1))
+        e.map_data.get_tile(1, 2).is_open = True
+        self.step(e)
+        self.assertEqual(e.thieves[0].pos, (1, 2))
+
+    def test_questy_waits_when_walled_in_and_the_thief_frees_him(self):
+        e = self.engine([((1, 4), 'lever', 0), ((3, 2), 'lever_door', 0), ((3, 0), 'one_way_gate', None)])
+        e.map_data.get_tile(3, 0).blocked = True
+        e.questy_pos, e.questy_facing_direction, e.questy_entry_direction = (3, 1), 'right', 'left'
+        e.tick(); e.tick(); e.tick()
+        self.assertEqual((e.state, e.questy_pos), (GameState.RUNNING, (3, 1)))
+        e.tick()
+        self.assertEqual(e.questy_pos, (3, 2))
+
+    def test_fast_reset_restores_what_he_took(self):
+        e = self.engine([((1, 2), 'gem', None), ((1, 3), 'plate', 0)])
+        first = e.simulate_run([])
+        self.assertIn('THIEF_GEM', first['event_log'])
+        self.assertEqual(e.simulate_run([]), first)
+
+    def test_level_file_round_trip(self):
+        text = "$ 1 → 0\n\nSe  Rw  →o  →   V   K   G   F\n"
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, 'a'), os.path.join(d, 'b')
+            with open(a, 'w', encoding='utf-8') as f:
+                f.write(text)
+            save_level_to_file(load_level_from_file(a), b)
+            m = load_level_from_file(b)
+        self.assertEqual((m.thieves, m.thief_exit, m.open_gates), ([(0, 1, 'left')], (0, 4), {(0, 2)}))
+        self.assertEqual([m.get_tile(0, c).blocked for c in (2, 3)], [False, True])
+
+
 if __name__ == '__main__':
     unittest.main()

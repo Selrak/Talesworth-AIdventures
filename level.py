@@ -72,6 +72,12 @@ class MapData:
         self.boulders: list[tuple[int, int, str]] = []
         self.key_tile = None
 
+        # Thieves (rogueMC): list of (row, col, direction). See engine._move_thieves.
+        self.thieves: list[tuple[int, int, str]] = []
+        self.thief_exit: tuple[int, int] | None = None  # side door a thief escapes through
+        self.open_gates: set[tuple[int, int]] = set()   # one-way gates of the map that start open
+        self.gem_unreachable = False  # the thief always takes it first (level 32)
+
         # Resource counts loaded from the level file
         self.initial_loot = 2
         self.initial_gates = 1
@@ -110,6 +116,8 @@ class MapData:
         new.grid_data = [[copy_tile(t) for t in row] for row in self.grid_data]
         new.boulders = list(self.boulders)
         new.gems = set(self.gems)
+        new.thieves = list(self.thieves)
+        new.open_gates = set(self.open_gates)
         for name in ('lever_doors', 'levers', 'ogres', 'axes', 'plates', 'shooters'):
             setattr(new, name, {k: list(v) for k, v in getattr(self, name).items()})
         new.stats = copy.copy(self.stats)
@@ -182,7 +190,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             map_lines.append(line)
 
     # TYPE_CHARS_FOR_SLOTTING defines the characters that mark the beginning of a new tile slot. It must include 'Z' for the new arrow tile syntax.
-    TYPE_CHARS_FOR_SLOTTING = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'P', 'H', 'T', 'A', 'D', 'E', '*', 'B', '→', 'Z', 'Y'}
+    TYPE_CHARS_FOR_SLOTTING = {'X', 'O', '.', 'S', 'F', 'G', 'K', 'P', 'H', 'T', 'A', 'D', 'E', '*', 'B', '→', 'Z', 'Y', 'R', 'V'}
     parsed_slots = []
     for line in map_lines:
         slots = []
@@ -233,7 +241,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             tile = map_data.get_tile(r, c)
             tile_type = 'unwalkable'
 
-            if t_char in ('.', 'O', 'S', 'F', 'K', 'B'): tile_type = 'walkable'
+            if t_char in ('.', 'O', 'S', 'F', 'K', 'B', 'R', 'V'): tile_type = 'walkable'
             elif t_char == 'G': tile_type = 'gate'
             elif t_char == 'D': tile_type = 'lever_door'
             elif t_char == 'T': tile_type = 'ogre'
@@ -245,7 +253,8 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             elif t_char == 'Y': tile_type = 'gem'
             elif t_char == '→':
                 tile_type = 'one_way_gate'
-                tile.blocked = True # OWGs loaded from map files start closed
+                tile.blocked = id_char != 'o' # OWGs loaded from map files start closed, except '→o'
+                if id_char == 'o': map_data.open_gates.add((r, c))
             elif t_char == 'Z': # Arrow Tile
                 tile_type = 'walkable' # Arrow tiles are always walkable
                 map_data.stats.arrow_tiles += 1
@@ -275,6 +284,13 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
             elif t_char == 'F':
                 if finish_pos: raise ValueError(f"Multiple finish tiles ('F') found. Only one is allowed. Found at {finish_pos} and ({r},{c}).")
                 finish_pos = (r, c)
+            elif t_char == 'R':
+                direction = {'n': 'up', 'e': 'right', 's': 'down', 'w': 'left'}.get(id_char)
+                if not direction:
+                    raise ValueError(f"Invalid direction '{id_char}' for the thief at ({r},{c}). Expected 'n', 's', 'e', or 'w'.")
+                map_data.thieves.append((r, c, direction))
+            elif t_char == 'V':
+                map_data.thief_exit = (r, c)
             elif t_char == 'B': 
                 # Parse Boulder Direction from id_char (n, e, s, w)
                 # Defaults to None if missing, but readme implies strict keys for directions
@@ -402,9 +418,18 @@ def hex_to_int(hex_str: str) -> int:
     except ValueError:
         return 0
 
-def load_as3_level(level_string: str) -> MapData:
+# "Can't Get Blood From A Stone": special-cased by the original code (mapIndex 31).
+THIEF_RETURNS_LEVEL = "Can't Get Blood From A Stone"
+THIEF_RETURNS_GATE = (7, 14)
+THIEF_RETURNS_EXIT = (7, 15)
+
+def load_as3_level(level_string: str, thief_dead: bool = False) -> MapData:
     """
     Parses a raw level string extracted from the original ActionScript source.
+
+    thief_dead: whether the thief died in level 22 ("A Stranger Among Us"). It only matters in
+    level 32: alive, he is there and the gate to his side door is open; dead, he is gone and that
+    gate is shut.
     """
     # 1. Parse Header
     # Name is first 40 chars
@@ -581,9 +606,19 @@ def load_as3_level(level_string: str) -> MapData:
                 as3_dir_map = {0: 'up', 1: 'right', 2: 'down', 3: 'left'}
                 initial_direction = as3_dir_map.get(anim_dir, 'right')
                 map_data.boulders.append((c_y, c_x, initial_direction))
+            elif anim_id == 243: # Thief (rogueMC)
+                if not (thief_dead and map_name == THIEF_RETURNS_LEVEL):
+                    as3_dir_map = {0: 'up', 1: 'right', 2: 'down', 3: 'left'}
+                    map_data.thieves.append((c_y, c_x, as3_dir_map.get(anim_dir, 'right')))
+
+    if map_name == THIEF_RETURNS_LEVEL and not thief_dead:
+        map_data.thief_exit = THIEF_RETURNS_EXIT
+        map_data.open_gates.add(THIEF_RETURNS_GATE)
+        map_data.gem_unreachable = True  # he starts two steps from it, with nowhere else to go
+        map_data.get_tile(*THIEF_RETURNS_GATE).blocked = False
 
     # --- Post-loop calculation for placeable tiles in AS3 levels ---
-    boulder_starts = {(r, c) for r, c, _ in map_data.boulders}
+    boulder_starts = {(r, c) for r, c, _ in map_data.boulders + map_data.thieves}
     for r in range(rows):
         for c in range(cols):
             tile = map_data.get_tile(r, c)
@@ -635,6 +670,12 @@ def save_level_to_file(map_data: MapData, filename: str):
             boulder_info = next(b for b in map_data.boulders if b[0] == r and b[1] == c)
             dir_map_rev = {'up': 'n', 'right': 'e', 'down': 's', 'left': 'w'}
             id_char = dir_map_rev.get(boulder_info[2], 'e')
+        elif any(t[:2] == (r, c) for t in map_data.thieves):
+            t_char = 'R'
+            direction = next(t[2] for t in map_data.thieves if t[:2] == (r, c))
+            id_char = {'up': 'n', 'right': 'e', 'down': 's', 'left': 'w'}[direction]
+        elif (r, c) == map_data.thief_exit:
+            t_char = 'V'
         else:
             # Handle regular tiles
             tile_type = tile.tile_type
@@ -655,7 +696,9 @@ def save_level_to_file(map_data: MapData, filename: str):
             elif tile_type == 'shooter': t_char = 'H'
             elif tile_type == 'pit': t_char = '*'
             elif tile_type == 'gem': t_char = 'Y'
-            elif tile_type == 'one_way_gate': t_char = '→'
+            elif tile_type == 'one_way_gate':
+                t_char = '→'
+                if (r, c) in map_data.open_gates: id_char = 'o'
 
         # Add Group ID if applicable
         if tile.group_id is not None and t_char not in ('S', 'B', 'Z'):

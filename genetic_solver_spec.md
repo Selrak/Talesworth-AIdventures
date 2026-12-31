@@ -770,3 +770,29 @@ Effet : 12 des 267 solutions trouvées juste avant cette correction échouent (n
 Algorithme M10 inchangé, 30 essais (`bench_results/junction_fix_t30.json`) : 25/27 niveaux dans la
 cible (hors cible : 21, 27), moyenne 71,8. Le 28 passe de 42,6 à 20,3 s CPU et le 27 de 27,5 à
 36,7 s, en partie par bruit de mesure. **Nouvelle référence pour les prochaines comparaisons.**
+
+## Voleur (niveaux 22 et 32) et croisements de flèches
+
+Les niveaux 22 et 32 entrent dans les niveaux valides (29 au total). Le voleur se déplace en même
+temps que Questy et selon les mêmes règles ; ses actions apparaissent dans le journal d'événements
+(`THIEF_…`) et comptent donc pour la nouveauté, sans bonus propre dans la fitness.
+Niveau 32, voleur vivant : la gemme est volée au 2e pas quoi qu'on pose (`gem_unreachable`), le
+solveur ne vise que la sortie. Voleur mort : aucune solution trouvée, voir « Collisions » dans
+`flash_decompress/README.md` ; ce cas n'est pas dans le benchmark.
+
+Deux règles du moteur changent aussi : Questy enfermé attend qu'une porte s'ouvre si quelque chose
+bouge encore, et une flèche ne traverse plus un rocher ou un personnage qui avance sur sa case.
+Sur 300 parties aléatoires par niveau, seuls 15, 18, 24 et 27 changent. Seuls les niveaux touchés
+ont été remesurés (`bench_results/thief_t30.json`, 30 essais) :
+
+| Niv. | 9 essais sur 10 sous (CPU) | Moyenne (gén.) | Échecs | Avant |
+|---:|---|---|---|---|
+| 15 | 0,9 s | 15,4 | 0 % | 0,9 s |
+| 18 | 8,6 s | 97,2 | 0 % | 6,5 s |
+| 22 | hors cible | 1048,1 | 40 % | nouveau |
+| 24 | 2,5 s | 24,8 | 0 % | 1,9 s |
+| 27 | 27,7 s | 568,0 | 3 % | 36,7 s |
+| 32 (vivant) | 1,7 s | 19,8 | 0 % | nouveau |
+
+Avec `junction_fix_t30.json` pour les autres niveaux : **26/29 dans la cible** (hors cible : 21, 22,
+27).

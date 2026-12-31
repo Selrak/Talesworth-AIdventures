@@ -29,8 +29,8 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 # Levels the engine cannot play: 19/25/30 bonus rooms and 33 (no exit, treasure chests, dragon),
-# 22/32 (rogue/thief not simulated). See flash_decompress/README.md.
-EXCLUDED_LEVELS = {19, 22, 25, 30, 32, 33}
+# See flash_decompress/README.md. Level 32 is played with the thief alive.
+EXCLUDED_LEVELS = {19, 25, 30, 33}
 RESULTS_DIR = Path(__file__).with_name("bench_results")
 # 5 s in the GUI (pool on 10 cores) ~ 25 s of single-core CPU in this benchmark (measured ratio 0.15-0.27).
 TARGET_CPU = 25.0

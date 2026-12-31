@@ -67,6 +67,17 @@ def main():
         questy.write_bytes(data)
         print(f"{'Questy.png':22} <- git def520f:Questy.png (hand-made composite, faces left)")
 
+    # thief.png: first frame of rogueMCAnim (sprite 339) without the "!" above his head, facing left, x3.
+    thief = ROOT / "flash_decompress" / "export_thief" / "1.png"
+    if thief.exists():
+        from PIL import Image
+        img = Image.open(thief).convert("RGBA").crop((0, 26, 88, 89))
+        img = img.crop(img.getbbox()).transpose(Image.FLIP_LEFT_RIGHT)
+        img.resize((img.width * 3, img.height * 3), Image.NEAREST).save(OUT / "thief.png")
+        print(f"{'thief.png':22} <- rogueMCAnim frame 1")
+    else:
+        print(f"WARNING: {thief} missing, thief.png not rebuilt")
+
 
 if __name__ == "__main__":
     main()
