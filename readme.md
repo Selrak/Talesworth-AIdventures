@@ -27,6 +27,10 @@ Possible colors for groups (ogre+axe, door+lever) are the usual 6: magenta, cyan
 
 
 Game dynamics:
+Loot bags: Questy is lured by the closest bag he can see in a straight line. If several are equally close, he keeps going when one of them is straight ahead, otherwise he follows the tile's arrow (no arrow: normal movement).
+Arrows and boulders: an arrow that hits a boulder is lost, the boulder keeps rolling.
+Rules checked against the original code are covered by test_engine_rules.py.
+
 Questy decides his next move based on the *current* state of his neighboring tiles. He does not store a predefined path; he reacts to the world step-by-step.
 
 1.  **Check Neighbors:** Upon entering a tile, Questy looks at the four adjacent tiles (Up, Down, Left, Right).

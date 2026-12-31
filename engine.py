@@ -445,6 +445,11 @@ class GameEngine:
         Replicates AnimatedTileData.as logic.
         Checks 4 directions (N, E, S, W) for visible loot.
         Returns direction string ('up', 'right', 'down', 'left') if distracted, else None.
+
+        Ties (several closest bags at the same distance), as in UpdateLocation:
+        - one of them is straight ahead: keep going forward;
+        - otherwise follow the tile's directional arrow;
+        - no arrow: the original hits a null reference and Questy keeps his normal movement.
         """
         if not self.active_loot:  # M9: nothing to see, skip the four raycasts
             return None
@@ -457,7 +462,7 @@ class GameEngine:
         }
 
         min_dist = 9999
-        best_dir = None
+        closest = []  # directions of the bags at the minimum distance
 
         for d_idx, d_name in enumerate(directions):
             dr, dc = deltas[d_name]
@@ -470,11 +475,11 @@ class GameEngine:
                 
                 # Check for loot
                 if (curr_r, curr_c) in self.active_loot:
-                    # AS Logic: if(_loc20_ > 0 && _loc20_ < _loc15_)
-                    # Finds strictly closest. If tie, keeps existing (Order N, E, S, W)
                     if dist < min_dist:
                         min_dist = dist
-                        best_dir = d_name
+                        closest = [d_name]
+                    elif dist == min_dist:
+                        closest.append(d_name)
                     break # Found loot in this direction, stop raycasting this line
                 
                 # Move next
@@ -482,7 +487,16 @@ class GameEngine:
                 curr_c += dc
                 dist += 1
                 
-        return best_dir
+        if not closest:
+            return None
+        if self.questy_facing_direction in closest:
+            return self.questy_facing_direction
+        if len(closest) == 1:
+            return closest[0]
+        arrow = self.map_data.get_tile(r, c).arrow_tile
+        if arrow and self.is_tile_walkable(r + deltas[arrow][0], c + deltas[arrow][1]):
+            return arrow
+        return None
 
     def is_tile_walkable_for_boulder(self, r, c) -> bool:
         """
@@ -759,10 +773,9 @@ class GameEngine:
                 # Boulder collision
                 boulder_positions = {pos for pos, _ in self.boulders}
                 if arrow.pos in boulder_positions:
+                    # As in CheckForCollision: the arrow bounces off, the boulder keeps rolling.
                     arrow.is_destroyed = True
-                    # Destroy the boulder it hit
-                    self.boulders = [b for b in self.boulders if b[0] != arrow.pos]
-                    if self.verbose: print(f"  [Arrow]: Collided with and destroyed a boulder at {arrow.pos}.")
+                    if self.verbose: print(f"  [Arrow]: Bounced off a boulder at {arrow.pos}.")
                     break
 
         # Cleanup destroyed arrows

@@ -743,3 +743,16 @@ Ce qui a compté : les gains de coût (M1, M3, M5, M9, M10 : chaque génération
 dans R0) et deux changements d'algorithme (M6 mutation locale, M7 redémarrage complet). Restent
 au-dessus de 5 s dans le GUI, en mesure sévère : niveau 21 (~10 s, et quelques essais au-delà de la
 minute), 27 (~7-8 s), 28 (~9-11 s).
+
+## Changement de règles du moteur (après M10)
+
+Deux règles étaient mal reproduites par rapport à l'ActionScript (`AnimatedTileData.as`) :
+- flèche contre rocher : la flèche est perdue, le rocher continue (il était détruit) ;
+- sacs à égale distance : Questy continue tout droit si l'un d'eux est devant lui, sinon il suit la
+  flèche de la case, sinon mouvement normal (c'était l'ordre fixe haut, droite, bas, gauche).
+
+Effet : 13 des 268 solutions trouvées avec l'ancien moteur échouent avec les règles corrigées
+(niveaux 10, 21, 23, 24, 28). Les mesures R0 à M11 portent sur les anciennes règles.
+Nouvelle mesure de l'algorithme M10, inchangé (`bench_results/rules_fix_t30.json`, 30 essais) :
+24/27 niveaux dans la cible (hors cible : 21, 27, 28), moyenne 69,8 (67,3 avant). C'est la référence
+à utiliser pour les prochaines comparaisons.
