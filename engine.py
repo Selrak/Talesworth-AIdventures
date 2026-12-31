@@ -1,6 +1,15 @@
 from level import MapData
 import copy
 
+DIRECTIONS = ('up', 'right', 'down', 'left')  # clockwise, same order as the original (N, E, S, W)
+DELTAS = {'up': (-1, 0), 'right': (0, 1), 'down': (1, 0), 'left': (0, -1)}
+
+
+def turn(direction, quarters):
+    """Direction after this many clockwise quarter turns."""
+    return DIRECTIONS[(DIRECTIONS.index(direction) + quarters) % 4]
+
+
 class GameState:
     EDITING = 0
     RUNNING = 1
@@ -440,6 +449,33 @@ class GameEngine:
         
         return True
 
+    def _choose_direction(self, r, c, heading, tile):
+        """
+        Questy's movement when no loot attracts him (AnimatedTileData.as, GoForward):
+        straight ahead; if blocked with both sides open, the tile's arrow (a 4-way arrow turns right
+        relative to the heading); otherwise right, left, then back. None if he cannot move on.
+        What is behind him (e.g. a one-way gate that just shut) does not change the arrow rule.
+        """
+        def is_open(d):
+            dr, dc = DELTAS[d]
+            return self.is_tile_walkable(r + dr, c + dc)
+
+        if is_open(heading):
+            return heading
+        right, back, left = (turn(heading, quarter) for quarter in (1, 2, 3))
+        right_open, left_open = is_open(right), is_open(left)
+        if right_open and left_open:
+            if tile.arrow_four_way:
+                return right
+            if tile.arrow_tile and is_open(tile.arrow_tile):
+                return tile.arrow_tile
+            return None  # no usable arrow: Questy freezes there in the original game
+        if right_open:
+            return right
+        if left_open:
+            return left
+        return back if is_open(back) else None
+
     def _check_loot_distraction(self, r, c):
         """
         Replicates AnimatedTileData.as logic.
@@ -614,7 +650,9 @@ class GameEngine:
                 # 2. Check for an intersection (T-junction or crossroads).
                 if can_go_right and can_go_left:
                     # At an intersection, prioritize the arrow tile.
-                    if current_tile.arrow_tile:
+                    if current_tile.arrow_four_way:
+                        move_dir = right_dir
+                    elif current_tile.arrow_tile:
                         arrow_dir = current_tile.arrow_tile
                         if self.is_tile_walkable_for_boulder(r + deltas[arrow_dir][0], c + deltas[arrow_dir][1]):
                             move_dir = arrow_dir
@@ -833,60 +871,12 @@ class GameEngine:
                 if self.verbose: print(f"Game engine : Questy sees loot to the {distraction_dir}!")
                 exit_direction = distraction_dir
             else:
-                # --- 3. Standard Wall Following / Arrow Logic ---
-                neighbors = {
-                    'up': (r - 1, c),
-                    'down': (r + 1, c),
-                    'left': (r, c - 1),
-                    'right': (r, c + 1)
-                }
-                
-                valid_exits = []
-                for d, (nr, nc) in neighbors.items():
-                    if self.is_tile_walkable(nr, nc):
-                        valid_exits.append(d)
-
-                if len(valid_exits) == 0:
+                # --- 3. Standard movement ---
+                exit_direction = self._choose_direction(r, c, self.questy_facing_direction, current_tile)
+                if exit_direction is None:
                     self.status_message = "Stuck!"
                     self.state = GameState.LOST
                     return
-                elif len(valid_exits) == 1:
-                    exit_direction = valid_exits[0]
-                else:
-                    opposite_map = {'up': 'down', 'down': 'up', 'left': 'right', 'right': 'left'}
-                    candidates = [d for d in valid_exits if d != self.questy_entry_direction] 
-
-                    if len(candidates) == 1:
-                        exit_direction = candidates[0]
-                    elif len(candidates) > 1:
-                        
-                        if len(valid_exits) == 3:
-                            all_dirs = ['up', 'right', 'down', 'left']
-                            closed_sides = [d for d in all_dirs if d not in valid_exits]
-                            closed_side = closed_sides[0]
-                            
-                            # Check if Questy is entering the T-junction from the stem (heading towards the wall)
-                            if self.questy_entry_direction == opposite_map[closed_side]:
-                                # --- ABSOLUTE DIRECTION ARROW LOGIC ---
-                                # If the tile has an absolute arrow direction (e.g., 'up', 'left') 
-                                # AND that direction is a valid candidate to exit, take it.
-                                if current_tile.arrow_tile and current_tile.arrow_tile in candidates:
-                                    exit_direction = current_tile.arrow_tile
-                                else:
-                                    # Default logic if no arrow or arrow points to wall:
-                                    # Try going straight (opposite of entry), if not valid, pick first candidate.
-                                    exit_direction = opposite_map[self.questy_entry_direction]
-                                    if exit_direction not in candidates: 
-                                        exit_direction = candidates[0]
-                            else:
-                                # Not hitting the wall head-on, so standard flow applies 
-                                # (usually straight through the top of the T)
-                                ideal = opposite_map[self.questy_entry_direction]
-                                exit_direction = ideal if ideal in candidates else candidates[0]
-                        else:
-                            # Crossroads or open area
-                            ideal = opposite_map[self.questy_entry_direction]
-                            exit_direction = ideal if ideal in candidates else candidates[0]
 
         if not exit_direction:
             self.state = GameState.LOST

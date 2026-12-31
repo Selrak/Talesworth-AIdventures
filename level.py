@@ -19,6 +19,7 @@ class GridTileData:
         # Navigation
         # Updated to allow absolute directions ('up', 'down', etc) from AS3 levels
         self.arrow_tile = None 
+        self.arrow_four_way = False  # 4-way arrow: turn right relative to the heading
         
         # Groupings (doors/levers, shooters/plates)
         self.group_id: int | None = None
@@ -293,6 +294,7 @@ def load_level_from_file(filename: str, verbose: bool = False) -> MapData:
                 direction = dir_map.get(id_char, None)
                 if direction:
                     tile.set_arrow_tile(direction)
+                    tile.arrow_four_way = f_char == 'r'
                 else:
                     raise ValueError(f"Invalid direction '{id_char}' for arrow tile at ({r},{c}). Expected 'n', 's', 'e', or 'w'.")
             if id_char != ' ' and t_char != 'B': # Exclude boulder direction char
@@ -473,6 +475,7 @@ def load_as3_level(level_string: str) -> MapData:
         if arrow_id > 0: # 50, 51, 52
             as3_dir_map = {0: 'up', 1: 'right', 2: 'down', 3: 'left'}
             tile.set_arrow_tile(as3_dir_map.get(arrow_dir, 'up'))
+            tile.arrow_four_way = arrow_id == 52  # dirArrow4WayMC
             map_data.stats.arrow_tiles += 1
 
         # --- Icon Parsing ---
@@ -639,6 +642,8 @@ def save_level_to_file(map_data: MapData, filename: str):
                 t_char = 'Z'
                 dir_map_rev = {'up': 'n', 'right': 'e', 'down': 's', 'left': 'w'}
                 id_char = dir_map_rev.get(tile.arrow_tile, 'n')
+                if tile.arrow_four_way:
+                    f_char = 'r'
             elif tile_type == 'unwalkable': t_char = 'X'
             elif tile_type == 'walkable': t_char = '.'
             elif tile_type == 'gate': t_char = 'G'

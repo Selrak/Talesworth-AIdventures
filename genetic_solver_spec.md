@@ -756,3 +756,17 @@ Effet : 13 des 268 solutions trouvées avec l'ancien moteur échouent avec les r
 Nouvelle mesure de l'algorithme M10, inchangé (`bench_results/rules_fix_t30.json`, 30 essais) :
 24/27 niveaux dans la cible (hors cible : 21, 27, 28), moyenne 69,8 (67,3 avant). C'est la référence
 à utiliser pour les prochaines comparaisons.
+
+### Règle des croisements (même origine)
+
+Le mouvement suit maintenant `GoForward` de l'original : tout droit ; face à un mur avec gauche et
+droite ouvertes, la flèche de la case ; sinon droite, gauche, demi-tour. Trois différences corrigées :
+- la flèche « 4 directions » (niveau 26) tourne à droite par rapport au sens de marche, pour Questy
+  et pour les rochers ;
+- la flèche était ignorée quand le passage derrière Questy venait de se fermer (porte à sens unique) ;
+- à un croisement sans flèche, Questy se fige (partie perdue) au lieu de choisir un côté.
+
+Effet : 12 des 267 solutions trouvées juste avant cette correction échouent (niveaux 18, 29, 31).
+Algorithme M10 inchangé, 30 essais (`bench_results/junction_fix_t30.json`) : 25/27 niveaux dans la
+cible (hors cible : 21, 27), moyenne 71,8. Le 28 passe de 42,6 à 20,3 s CPU et le 27 de 27,5 à
+36,7 s, en partie par bruit de mesure. **Nouvelle référence pour les prochaines comparaisons.**

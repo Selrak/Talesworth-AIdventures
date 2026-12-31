@@ -1,8 +1,10 @@
 """Rules checked against the original ActionScript (AnimatedTileData.as). Run: python test_engine_rules.py"""
+import os
+import tempfile
 import unittest
 
 from engine import Arrow, GameEngine, GameState
-from level import MapData
+from level import MapData, load_level_from_file, save_level_to_file
 
 
 def open_map(rows, cols, walls=()):
@@ -42,6 +44,57 @@ class LootTies(unittest.TestCase):
 
     def test_wall_hides_bag(self):
         self.assertEqual(self.look('down', [(3, 1), (3, 5)], arrow='left', walls={(3, 2)}), 'right')
+
+
+class Junctions(unittest.TestCase):
+    def choose(self, heading, closed, arrow=None, four_way=False):
+        cells = {'up': (2, 3), 'right': (3, 4), 'down': (4, 3), 'left': (3, 2)}
+        m = open_map(7, 7, {cells[d] for d in closed})
+        t = m.get_tile(3, 3)
+        t.arrow_tile, t.arrow_four_way = arrow, four_way
+        return GameEngine(m)._choose_direction(3, 3, heading, t)
+
+    def test_straight_ahead_ignores_arrows(self):
+        self.assertEqual(self.choose('up', ['left'], arrow='right', four_way=True), 'up')
+
+    def test_blocked_ahead_follows_arrow(self):
+        self.assertEqual(self.choose('up', ['up'], arrow='left'), 'left')
+        self.assertEqual(self.choose('up', ['up'], arrow='right'), 'right')
+
+    def test_arrow_still_applies_when_back_is_shut(self):
+        self.assertEqual(self.choose('up', ['up', 'down'], arrow='right'), 'right')
+        self.assertEqual(self.choose('left', ['left', 'right'], arrow='down'), 'down')
+
+    def test_four_way_arrow_turns_right_of_heading(self):
+        for heading, right in (('up', 'right'), ('right', 'down'), ('down', 'left'), ('left', 'up')):
+            self.assertEqual(self.choose(heading, [heading], arrow='up', four_way=True), right)
+
+    def test_junction_without_arrow_freezes(self):
+        self.assertIsNone(self.choose('up', ['up']))
+
+    def test_single_side_then_back_then_stuck(self):
+        self.assertEqual(self.choose('up', ['up', 'left'], arrow='left'), 'right')
+        self.assertEqual(self.choose('up', ['up', 'left', 'right']), 'down')
+        self.assertIsNone(self.choose('up', ['up', 'left', 'right', 'down']))
+
+    def test_boulder_turns_right_on_four_way_arrow(self):
+        m = open_map(7, 7, {(2, 3)})
+        m.get_tile(3, 3).arrow_tile, m.get_tile(3, 3).arrow_four_way = 'left', True
+        e = GameEngine(m)
+        e.boulders = [((3, 3), 'up')]
+        e._move_boulders()
+        self.assertEqual(e.boulders, [((3, 4), 'right')])
+
+    def test_level_file_round_trip(self):
+        text = "$ 1 → 0\n\nSe  Zsr Zn  K   G   F\n"
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, 'a'), os.path.join(d, 'b')
+            with open(a, 'w', encoding='utf-8') as f:
+                f.write(text)
+            save_level_to_file(load_level_from_file(a), b)
+            m = load_level_from_file(b)
+        self.assertEqual([(t.arrow_tile, t.arrow_four_way) for t in m.grid_data[0][1:3]],
+                         [('down', True), ('up', False)])
 
 
 class ArrowVersusBoulder(unittest.TestCase):

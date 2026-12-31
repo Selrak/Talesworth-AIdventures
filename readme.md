@@ -57,6 +57,7 @@ The list of possible tile keys is:
 - K for the tile with the key in it.
 - For arrow tiles:
     - Zx: "arrowTile" is x, where x is one of n, s, e, w (north, south, east, west). These tiles are always walkable.
+    - Zxr: 4-way arrow; Questy (or a boulder) facing a wall with both sides open turns right relative to its heading. x is only used to break ties between equally close loot bags.
 - P for plate tiles; Pn is the plate tile of the death trap number n
 - H for shooter tiles; Hnm is the shooter of death trap number n. The shooter is located on side m, where m is one of n, e, s or w, and therefore fires in the opposite direction.
 - T for ogre tiles; ogre Tn is killed by any axe in group n.

@@ -1571,7 +1571,7 @@ class GameGUI:
                         'up': '↑',
                         'down': '↓'
                     }
-                    char = arrow_map.get(tile.arrow_tile)
+                    char = '↻' if tile.arrow_four_way else arrow_map.get(tile.arrow_tile)
                     if char: self.canvas.create_text(cx, cy, text=char, font=("Helvetica", TILE_SIZE//2, "bold"), fill="#333333")
 
         # Draw Boulders

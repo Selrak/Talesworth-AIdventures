@@ -52,7 +52,6 @@ python3 flash_decompress/build_graphics.py
 |---|---|
 | 19, 25, 30 (Bonus Rooms) | No nextMap tile; the goal is a treasure chest (icon 147). `load_as3_level` crashes |
 | 22, 32 | Rogue / thief (animated tile 243) |
-| 26, 30 | 4-way arrow (arrow ID 52, `dirArrow4WayMC`): turns right relative to the current heading; read as a fixed direction today |
 | 33 The Dragon's Domain | Dragon (animated 247), magic sword (icon 174), 8 treasure chests, no nextMap |
 | 18, 24, 29 | Decorative bonus-room signs (148/149), ignored, harmless |
 | all with gems | Gems are emerald (130), ruby (131) or sapphire (132); the GUI draws them all with `183.png` (emerald) |
