@@ -28,6 +28,19 @@ class Thief:
         self.pos = (r, c)
         self.direction = direction
         self.arrived = False  # has just reached his tile (False: at the start, or waiting)
+        self.mover = None
+
+class Mover:
+    """Bookkeeping of one walker (Questy, a boulder or a thief): see GameEngine._settle."""
+    def __init__(self, ident, thief=None):
+        self.ident = ident      # 0 = Questy, then the boulders and thieves
+        self.thief = thief      # his Thief object, None for Questy and the boulders
+        self.boulder = None     # its current (position, direction), None for Questy and the thieves
+        self.gone = False       # fell in a pit, was killed, escaped
+        self.moved = False      # has reached a new tile on this tick
+        self.plan = None        # direction of the next step (None: cannot move)
+        self.remaining = 0      # tiles left in the straight stretch planned at its first tile
+        self.late = False       # was walled in once: no longer in step, always handled last
 
 class GameEngine:
     def __init__(self, map_data: MapData, verbose: bool = False):
@@ -85,6 +98,9 @@ class GameEngine:
         self.thieves = [Thief(*t) for t in self._original_map_data.thieves]
         self.thief_dead_at_gate = None
         self.questy_waiting = False
+        self._order: list[Mover] = []  # walkers in the order the original handles them
+        self._questy_mover: Mover | None = None
+        self._boulder_movers: list[Mover] = []  # same indices as self.boulders
         self.boulders.clear()
         # Iterate over the original boulder positions from the source map data
         for r, c, direction in self._original_map_data.boulders:
@@ -487,22 +503,22 @@ class GameEngine:
 
     def _thief_moves(self):
         """Directions the thieves will take this tick (None: he waits), from the current state."""
-        moves = []
-        for thief in self.thieves:
-            r, c = thief.pos
-            direction = None
-            if thief.arrived:
-                direction = self._check_loot_distraction(r, c, thief.direction, has_key=False)
-            if direction is None:
-                direction = self._choose_direction(r, c, thief.direction, self.map_data.get_tile(r, c), has_key=False)
-            moves.append(direction)
-        return moves
+        return [self._thief_direction(thief) for thief in self.thieves]
 
-    def _move_thieves(self, moves):
+    def _thief_direction(self, thief):
+        r, c = thief.pos
+        if thief.arrived:
+            direction = self._check_loot_distraction(r, c, thief.direction, has_key=False)
+            if direction is not None:
+                return direction
+        return self._choose_direction(r, c, thief.direction, self.map_data.get_tile(r, c), has_key=False)
+
+    def _move_thieves(self, moves, settle_later=False):
         """
         Moves the thieves and applies their interactions (AnimatedTileData.as, tileID 243). They take
         loot bags and gems, flip levers, shut one-way gates and remove plates without firing. No key,
         no weapon. They die from ogres and pits here, from boulders and arrows in the collision checks.
+        settle_later: leave the effects on the tiles they reach to _settle.
         """
         remaining = []
         for thief, direction in zip(self.thieves, moves):
@@ -526,26 +542,32 @@ class GameEngine:
             if thief.pos == self.map_data.thief_exit:
                 self.event_log.append("THIEF_ESCAPED")
                 continue
-            if thief.pos in self.active_loot:
-                self.active_loot.remove(thief.pos)
-                self.event_log.append(f"THIEF_LOOT_{r}_{c}")
-            elif tile.tile_type == 'gem' and not self.gem_collected:
-                tile.tile_type = 'walkable'
-                self.event_log.append("THIEF_GEM")
-            elif tile.tile_type == 'plate':
-                tile.tile_type, tile.group_id = 'walkable', None
-                self.event_log.append(f"THIEF_PLATE_{r}_{c}")
-            elif tile.tile_type == 'one_way_gate':
-                tile.blocked = True
-                self.event_log.append(f"THIEF_GATE_{r}_{c}")
-            elif tile.tile_type == 'lever':
-                for door in self.map_data.lever_doors.get(tile.group_id, []):
-                    door_tile = self.map_data.get_tile(*door)
-                    door_tile.is_open = not door_tile.is_open
-                self.event_log.append(f"THIEF_LEVER_{tile.group_id}")
+            if not settle_later:
+                self._thief_interactions(thief)
             remaining.append(thief)
         self.thieves = remaining
         self._crush_thieves()
+
+    def _thief_interactions(self, thief):
+        r, c = thief.pos
+        tile = self.map_data.get_tile(r, c)
+        if thief.pos in self.active_loot:
+            self.active_loot.remove(thief.pos)
+            self.event_log.append(f"THIEF_LOOT_{r}_{c}")
+        elif tile.tile_type == 'gem' and not self.gem_collected:
+            tile.tile_type = 'walkable'
+            self.event_log.append("THIEF_GEM")
+        elif tile.tile_type == 'plate':
+            tile.tile_type, tile.group_id = 'walkable', None
+            self.event_log.append(f"THIEF_PLATE_{r}_{c}")
+        elif tile.tile_type == 'one_way_gate':
+            tile.blocked = True
+            self.event_log.append(f"THIEF_GATE_{r}_{c}")
+        elif tile.tile_type == 'lever':
+            for door in self.map_data.lever_doors.get(tile.group_id, []):
+                door_tile = self.map_data.get_tile(*door)
+                door_tile.is_open = not door_tile.is_open
+            self.event_log.append(f"THIEF_LEVER_{tile.group_id}")
 
     def _crush_thieves(self):
         """Removes the thieves standing where a boulder is."""
@@ -692,7 +714,7 @@ class GameEngine:
         # Walls, closed doors, and shut gates block arrows
         if tile.tile_type == 'unwalkable': return False
         if tile.tile_type == 'lever_door' and not tile.is_open: return False
-        if tile.tile_type == 'gate' and 'key' not in self.inventory: return False
+        if tile.tile_type == 'gate': return False # Only Questy can use the key (LookForUnblockedFloor)
         if tile.blocked: return False # Closed one-way gate
 
         # Arrows can pass through other things like pits, ogres, Questy, etc.
@@ -720,66 +742,26 @@ class GameEngine:
         new_boulder_states = []
         
         deltas = {'up': (-1, 0), 'down': (1, 0), 'left': (0, -1), 'right': (0, 1)}
-        # Helper to get relative directions
-        directions_order = ['up', 'right', 'down', 'left'] # Clockwise
-        
-        def get_relative(curr_dir, rel):
-            idx = directions_order.index(curr_dir)
-            if rel == 'right': idx = (idx + 1) % 4
-            elif rel == 'left': idx = (idx - 1) % 4
-            elif rel == 'back': idx = (idx + 2) % 4
-            return directions_order[idx]
+        planned = len(self._boulder_movers) == len(self.boulders)
+        movers = []
+        for mover in self._boulder_movers:  # those still rolling after this move are reset below
+            mover.gone, mover.moved = True, False
 
         for i, (pos, direction) in enumerate(self.boulders):
             if not direction:
                 # Should not happen with new init logic, but safe fallback
                 new_boulder_states.append((pos, direction))
+                movers.append(self._boulder_movers[i] if planned else None)
                 continue
 
             r, c = pos
-            current_tile = self.map_data.get_tile(r, c)
-            
-            move_dir = None
-            
-            # --- Movement Logic based on AnimatedTileData.as ---
-            # 1. Try to move forward first.
-            dr, dc = deltas[direction]
-            if self.is_tile_walkable_for_boulder(r + dr, c + dc):
-                move_dir = direction
-            else:
-                # Blocked forward, must decide to turn.
-                right_dir = get_relative(direction, 'right')
-                left_dir = get_relative(direction, 'left')
-                back_dir = get_relative(direction, 'back')
-
-                can_go_right = self.is_tile_walkable_for_boulder(r + deltas[right_dir][0], c + deltas[right_dir][1])
-                can_go_left = self.is_tile_walkable_for_boulder(r + deltas[left_dir][0], c + deltas[left_dir][1])
-
-                # 2. Check for an intersection (T-junction or crossroads).
-                if can_go_right and can_go_left:
-                    # At an intersection, prioritize the arrow tile.
-                    if current_tile.arrow_four_way:
-                        move_dir = right_dir
-                    elif current_tile.arrow_tile:
-                        arrow_dir = current_tile.arrow_tile
-                        if self.is_tile_walkable_for_boulder(r + deltas[arrow_dir][0], c + deltas[arrow_dir][1]):
-                            move_dir = arrow_dir
-                    # If no arrow or arrow is blocked, default behavior (e.g., straight) would apply,
-                    # but boulder logic doesn't have a "straight" concept when blocked, so it will fall through.
-
-                # 3. If not an intersection, check for a single "natural" turn.
-                elif can_go_right:
-                    move_dir = right_dir
-                elif can_go_left:
-                    move_dir = left_dir
-                
-                # 4. If no other option, try to go back (dead end).
-                elif self.is_tile_walkable_for_boulder(r + deltas[back_dir][0], c + deltas[back_dir][1]):
-                    move_dir = back_dir
+            mover = self._boulder_movers[i] if planned else None
+            move_dir = mover.plan if planned else self._boulder_direction(r, c, direction)
 
             # 5. If still no move_dir, the boulder is trapped.
             if not move_dir:
                 new_boulder_states.append((pos, direction))
+                movers.append(mover)
                 continue
 
             # Calculate target position
@@ -796,6 +778,7 @@ class GameEngine:
                 # AS3 logic usually processes entities sequentially or concurrently.
                 # Let's simple stay put if blocked by peer.
                 new_boulder_states.append((pos, move_dir)) # Turn to face the way we wanted
+                movers.append(mover)
                 continue
 
             # --- Commit Move ---
@@ -814,12 +797,141 @@ class GameEngine:
                 continue 
             
             # B. Mechanics Interaction (Plate, Lever, Gate, Ogre)
-            self._trigger_boulder_interactions(target_pos, target_tile)
+            # An ogre dies as soon as the boulder rolls towards it; the rest happens on arrival (_settle).
+            if not planned or target_tile.tile_type == 'ogre':
+                self._trigger_boulder_interactions(target_pos, target_tile)
             
             # Add to new state
             new_boulder_states.append((target_pos, move_dir))
+            movers.append(mover)
 
+        if planned:
+            for mover, after in zip(movers, new_boulder_states):
+                mover.gone = False
+                mover.moved = mover.boulder[0] != after[0]
+                mover.boulder = after
         self.boulders = new_boulder_states
+        self._boulder_movers = movers if planned else []
+
+    def _boulder_direction(self, r, c, heading):
+        """Direction a boulder takes from this tile (GoForward: same rules as Questy), None if it cannot move."""
+        def is_open(d):
+            return self.is_tile_walkable_for_boulder(r + DELTAS[d][0], c + DELTAS[d][1])
+
+        if not heading:
+            return None
+        if is_open(heading):
+            return heading
+        right, back, left = (turn(heading, quarter) for quarter in (1, 2, 3))
+        right_open, left_open = is_open(right), is_open(left)
+        if right_open and left_open:
+            tile = self.map_data.get_tile(r, c)
+            if tile.arrow_four_way:
+                return right
+            return tile.arrow_tile if tile.arrow_tile and is_open(tile.arrow_tile) else None
+        if right_open:
+            return right
+        if left_open:
+            return left
+        return back if is_open(back) else None
+
+    # --- Order of simultaneous arrivals ---
+
+    def _sync_movers(self):
+        """Creates the bookkeeping of the walkers at the start of a run (or if a caller changed them)."""
+        if (self._questy_mover and len(self._boulder_movers) == len(self.boulders)
+                and all(t.mover for t in self.thieves)):
+            return
+        self._questy_mover = Mover(0)
+        others = sorted([(pos, i, None) for i, (pos, _) in enumerate(self.boulders)]
+                        + [(t.pos, len(self.boulders) + i, t) for i, t in enumerate(self.thieves)],
+                        key=lambda other: other[:2])
+        self._boulder_movers = [None] * len(self.boulders)
+        self._order = [self._questy_mover]
+        for _, i, thief in others:
+            mover = Mover(i + 1, thief)
+            self._order.insert(1, mover)
+            if thief: thief.mover = mover
+            else:
+                self._boulder_movers[i] = mover
+                mover.boulder = self.boulders[i]
+        self._settle(start=True)
+
+    def _settle_tick(self, questy_moved):
+        self._questy_mover.moved = questy_moved
+        if self._original_map_data.thieves:
+            alive = {id(t) for t in self.thieves}
+            for mover in self._order:
+                if mover.thief:
+                    mover.gone, mover.moved = id(mover.thief) not in alive, mover.thief.arrived
+        self._settle()
+
+    def _settle(self, start=False):
+        """
+        End of a tick with several walkers: each one, in turn, acts on the tile it has just reached
+        (lever, plate, gate...), then chooses its next step. So a lever flipped by a boulder counts
+        for Questy's choice at that moment, neither before the boulder is there nor, if Questy is
+        handled first, before his next tile.
+
+        Order, as in the original (GreenSock's SimpleTimeline.addChild puts new animations first):
+        the walker that most recently began a straight stretch comes first. One that had to wait
+        walled in restarts on a 50 ms timer, hence just after the others, from then on.
+
+        start: first choice of the run (nobody has moved yet).
+        """
+        order = self._order = [m for m in self._order if not m.gone]
+        # In step first, then the late ones, then those still waiting.
+        todo = order[:]
+        if start:  # ToolboxPlayGo starts them in map order, Questy last, so that he ends up first
+            todo.reverse()
+        elif any(m.late or not m.moved for m in order):
+            todo.sort(key=lambda m: int(m.late) if m.moved else 2)
+        for mover in todo:
+            arrived = mover.moved
+            if arrived:
+                mover.remaining -= 1
+            has_key = None
+            if mover.boulder:
+                pos, heading = mover.boulder
+                walkable = self.is_tile_walkable_for_boulder
+                if arrived:
+                    self._trigger_boulder_interactions(pos, self.map_data.get_tile(*pos))
+                plan = heading if walkable(pos[0] + DELTAS[heading][0], pos[1] + DELTAS[heading][1]) \
+                    else self._boulder_direction(*pos, heading)
+            elif mover.thief:
+                thief = mover.thief
+                if arrived:
+                    self._thief_interactions(thief)
+                pos, heading = thief.pos, thief.direction
+                walkable, has_key = self.is_tile_walkable, False
+                plan = self._thief_direction(thief)
+            else:
+                if arrived:
+                    self._check_interactions()
+                    if self.state != GameState.RUNNING:
+                        return
+                pos, heading = self.questy_pos, self.questy_facing_direction
+                walkable = self.is_tile_walkable
+                if self.questy_entry_direction is None:
+                    plan = heading  # first step
+                else:
+                    plan = self._check_loot_distraction(*pos) if arrived else None
+                    if plan is None:
+                        plan = self._choose_direction(*pos, heading, self.map_data.get_tile(*pos))
+
+            if plan is None:
+                mover.late, mover.remaining = True, 0
+            elif plan != heading or mover.remaining <= 0:
+                mover.remaining = 0
+                dr, dc = DELTAS[plan]
+                r, c = pos[0] + dr, pos[1] + dc
+                while walkable(r, c) if has_key is None else walkable(r, c, has_key):
+                    mover.remaining += 1
+                    r, c = r + dr, c + dc
+                if order[0] is not mover:
+                    order.remove(mover)
+                    order.insert(0, mover)
+            mover.plan = plan
 
     def _trigger_boulder_interactions(self, pos, tile):
         """Handle side effects of a boulder entering a tile."""
@@ -948,6 +1060,11 @@ class GameEngine:
         if self.state != GameState.RUNNING:
             return
 
+        # Without boulders or thieves, Questy is alone: he decides below, at the start of his step.
+        several = bool(self.boulders or self.thieves)
+        if several:
+            self._sync_movers()
+
         # --- 0. Move Boulders & Check for Immediate Collision ---
         self._move_boulders()
         self._arrows_met_by_boulders()
@@ -962,8 +1079,7 @@ class GameEngine:
 
         r, c = self.questy_pos
         current_tile = self.map_data.get_tile(r, c)
-        # Thieves decide on the same state as Questy, then move just before him.
-        thief_moves = self._thief_moves() if self.thieves else []
+        thief_moves = [t.mover.plan for t in self.thieves]
 
         # --- 1. Handle the very first move ---
         # On the first tick, Questy has no entry_direction. His move is determined
@@ -982,7 +1098,7 @@ class GameEngine:
                     self.event_log.append(f"TRIGGERED_PLATE_{current_tile.group_id}")
 
             # --- 2. Loot Distraction Check (Priority Over Normal AI) ---
-            distraction_dir = None if self.questy_waiting else self._check_loot_distraction(r, c)
+            distraction_dir = None if self.questy_waiting or several else self._check_loot_distraction(r, c)
             
             exit_direction = None
             
@@ -991,13 +1107,15 @@ class GameEngine:
                 exit_direction = distraction_dir
             else:
                 # --- 3. Standard movement ---
-                exit_direction = self._choose_direction(r, c, self.questy_facing_direction, current_tile)
+                exit_direction = (self._questy_mover.plan if several else
+                                  self._choose_direction(r, c, self.questy_facing_direction, current_tile))
                 if exit_direction is None:
                     # Walled in: like the original, wait for a door to open, as long as something
                     # else is moving. A junction without an arrow freezes him for good.
                     if self._is_walled_in(r, c, None) and (self.thieves or self.boulders or self.arrows):
                         self.questy_waiting = True
-                        self._move_thieves(thief_moves)
+                        self._move_thieves(thief_moves, settle_later=True)
+                        if several: self._settle_tick(questy_moved=False)
                         return
                     self.status_message = "Stuck!"
                     self.state = GameState.LOST
@@ -1026,7 +1144,7 @@ class GameEngine:
             return
 
         if self.thieves:
-            self._move_thieves(thief_moves)
+            self._move_thieves(thief_moves, settle_later=True)
 
         # Execute Move
         nr, nc = self.questy_pos
@@ -1042,7 +1160,10 @@ class GameEngine:
             return
         
         # Interactions
-        self._check_interactions()
+        if several:
+            self._settle_tick(questy_moved=True)
+        else:
+            self._check_interactions()
         
         # Check for boulder collision again after Questy moves
         if self._check_boulder_collisions():
@@ -1177,6 +1298,7 @@ class GameEngine:
             tuple((a.pos, a.direction) for a in self.arrows if not a.is_destroyed),
             tiles, self.questy_waiting,
             tuple((t.pos, t.direction, t.arrived) for t in self.thieves),
+            tuple((m.ident, m.plan, m.remaining, m.late) for m in self._order),
         )
 
     def simulate_run(self, placement_plan: list[dict], max_ticks: int = 2000):

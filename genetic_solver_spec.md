@@ -796,3 +796,23 @@ ont été remesurés (`bench_results/thief_t30.json`, 30 essais) :
 
 Avec `junction_fix_t30.json` pour les autres niveaux : **26/29 dans la cible** (hors cible : 21, 22,
 27).
+
+## Moment d'effet des rochers, flèches et grille
+
+Deux écarts avec le jeu original sont corrigés : un rocher agissait sur leviers, dalles et grilles
+à sens unique un tick trop tôt, et une flèche passait la grille principale dès que Questy avait la
+clé. Aucun des 17 tireurs ne vise une grille : cette seconde règle ne change aucun niveau actuel.
+Contrôle : un second simulateur, image par image, donne le même trajet de Questy sur environ
+300 000 parties (l'ancien moteur divergeait dans 290). Sur 5 000 parties aléatoires par niveau, seuls
+15, 22, 23, 27 et 32 changent (`bench_results/boulder_timing_t30.json`, 30 essais) :
+
+| Niv. | 9 essais sur 10 sous (CPU) | Moyenne (gén.) | Échecs | Avant |
+|---:|---|---|---|---|
+| 15 | 0,8 s | 9,6 | 0 % | 0,9 s |
+| 22 | hors cible | 1078,4 | 43 % | hors cible, 40 % |
+| 23 | 13,7 s | 102,7 | 0 % | 8,6 s |
+| 27 | 42,5 s | 565,9 | 7 % | 27,7 s, 3 % |
+| 32 (vivant) | 2,2 s | 17,4 | 0 % | 1,7 s |
+
+Une partie coûte environ 40 % de calcul en plus sur les niveaux à rocher ou voleur, rien ailleurs.
+Bilan inchangé : **26/29 dans la cible** (hors cible : 21, 22, 27).

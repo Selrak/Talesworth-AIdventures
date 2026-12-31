@@ -30,6 +30,8 @@ Game dynamics:
 Loot bags: Questy is lured by the closest bag he can see in a straight line. If several are equally close, he keeps going when one of them is straight ahead, otherwise he follows the tile's arrow (no arrow: normal movement).
 Arrows and boulders: an arrow that hits a boulder is lost, the boulder keeps rolling.
 Someone walking onto an arrow's tile is hit, and a boulder rolling onto an arrow stops it.
+Arrows never pass the main gate, even once Questy has the key.
+A boulder flips a lever, fires a plate or shuts a one-way gate when it arrives on the tile. When Questy and a boulder (or the thief) arrive at the same time, the one that turned or set off most recently acts and chooses first; one that had been walled in always comes after the others.
 The thief (levels 22 and 32) moves like Questy, at the same speed, and is lured by loot bags. He takes bags and gems, flips levers, shuts one-way gates and removes plates without firing them. He cannot use the key or an axe. Pits, ogres, arrows and boulders kill him; Questy and he do not hurt each other. In level 22, the GUI remembers whether he was dead when Questy reached the gate (last win): if he survived, he is back in level 32, takes the gem on his second step and can escape through a side door; if he died, he is gone and the one-way gate to that door is shut.
 Questy (or the thief) walled in on all sides waits for a door to open.
 Rules checked against the original code are covered by test_engine_rules.py.

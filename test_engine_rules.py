@@ -127,6 +127,82 @@ class CrossingArrows(unittest.TestCase):
         self.assertEqual(e.state, GameState.LOST)
 
 
+class ArrowsAndMainGate(unittest.TestCase):
+    def test_questys_key_does_not_let_arrows_through(self):
+        m = open_map(3, 8)
+        m.get_tile(1, 3).tile_type = 'gate'
+        e = GameEngine(m)
+        e.inventory = ['key']
+        self.assertTrue(e.is_tile_walkable(1, 3))
+        self.assertFalse(e.is_tile_walkable_for_arrow(1, 3))
+
+
+class BoulderTiming(unittest.TestCase):
+    """The boulder runs along row 1 to a lever at (1, 3); Questy walks right along row 3."""
+    def engine(self, door, questy_col, boulder_col=1, extra_free=()):
+        free = {(1, c) for c in range(1, 8)} | {(3, c) for c in range(8)} | set(extra_free)
+        m = open_map(5, 8, {(r, c) for r in range(5) for c in range(8)} - free)
+        m.set_start_tile(3, questy_col)
+        m.start_direction = 'right'
+        m.set_next_map_tile(3, 7, 'right')
+        m.boulders = [(1, boulder_col, 'right')]
+        for pos, kind in (((1, 3), 'lever'), (door, 'lever_door')):
+            t = m.get_tile(*pos)
+            t.tile_type, t.group_id = kind, 0
+        m.levers[0], m.lever_doors[0] = [(1, 3)], [door]
+        e = GameEngine(m)
+        e.start_simulation()
+        return e
+
+    def test_lever_flips_when_the_boulder_arrives(self):
+        e = self.engine(door=(3, 6), questy_col=0)
+        e.tick()
+        self.assertFalse(e.map_data.get_tile(3, 6).is_open)
+        e.tick()
+        self.assertEqual((e.boulders[0][0], e.map_data.get_tile(3, 6).is_open), ((1, 3), True))
+
+    def test_door_opened_too_late_for_questy(self):
+        # He faces the door one tile before the boulder reaches the lever, and turns back.
+        e = self.engine(door=(3, 4), questy_col=2)
+        e.tick()
+        self.assertEqual(e.questy_pos, (3, 3))
+        e.tick()
+        self.assertEqual(e.questy_pos, (3, 2))
+
+    def test_simultaneous_arrival_questy_chooses_first(self):
+        # Both arrive on tick 2. Questy is handled first: he does not see the door open.
+        e = self.engine(door=(3, 4), questy_col=1)
+        e.tick(); e.tick()
+        self.assertTrue(e.map_data.get_tile(3, 4).is_open)
+        e.tick()
+        self.assertEqual(e.questy_pos, (3, 2))
+
+    def test_door_opened_one_tile_earlier_lets_him_through(self):
+        e = self.engine(door=(3, 4), questy_col=0)
+        for _ in range(4): e.tick()
+        self.assertEqual(e.questy_pos, (3, 4))
+
+    def test_simultaneous_arrival_the_latest_to_turn_chooses_first(self):
+        # The boulder turned on tick 1, after Questy set off: this time the door opens before he chooses.
+        e = self.engine(door=(3, 4), questy_col=1, boulder_col=2, extra_free={(2, 3), (3, 3)})
+        lever, corner = e.map_data.get_tile(2, 3), e.map_data.get_tile(1, 3)
+        lever.tile_type, lever.group_id = 'lever', 0
+        corner.tile_type, corner.group_id = 'walkable', None
+        e.map_data.get_tile(1, 4).tile_type = 'unwalkable'
+        e.tick(); e.tick()
+        self.assertEqual((e.boulders[0], e.questy_pos), (((2, 3), 'down'), (3, 3)))
+        self.assertEqual(e._questy_mover.plan, 'right')
+
+    def test_plate_fires_on_arrival_and_the_arrow_flies_on_the_next_tick(self):
+        e = self.engine(door=(3, 6), questy_col=0, boulder_col=2)
+        plate, shooter = e.map_data.get_tile(1, 3), e.map_data.get_tile(4, 7)
+        plate.tile_type = 'plate'
+        shooter.tile_type, shooter.group_id, shooter.firing_side = 'shooter', 0, 'left'
+        e.map_data.shooters[0] = [(4, 7)]
+        e.tick()
+        self.assertEqual([a.pos for a in e.arrows], [(4, 8)])
+
+
 class ThiefRules(unittest.TestCase):
     """A corridor on row 1; the thief starts at (1, 1) heading right, Questy is parked on row 3."""
     def engine(self, tiles=(), length=8, closed=()):

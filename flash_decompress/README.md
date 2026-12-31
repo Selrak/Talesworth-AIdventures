@@ -64,5 +64,11 @@ python3 flash_decompress/build_graphics.py
 The original moves everything smoothly and tests hitbox overlap on every frame; the Python engine
 moves tile by tile and tests shared tiles. A boulder turning off a row still shields it for a
 moment in the original, not here. This matters in level 32 when the thief is dead: Questy has to
-follow the boulder along row 9, and is shot after the last plate. About 3 million targeted runs
-found no win. With the thief alive the level is solved (he removes the plates).
+follow the boulder along row 9, and is shot after the last plate. About 5 million targeted runs
+found no win (another 0.8 million after the boulder timing fix: none either). With the thief alive the level is solved (he removes the plates).
+
+## Simultaneous arrivals
+`GameEngine._settle` reproduces the order in which GreenSock runs the walkers' animations (the newest
+straight stretch first). A walker freed after being walled in restarts on a 50 ms real-time timer, so
+in the original it may fall back in step with the others or not, depending on the machine; the
+engine always handles it just after them.
