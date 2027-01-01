@@ -1,3 +1,5 @@
+See [architecture.md](architecture.md) for how the code is organised.
+
 This project will focus on both recreating the game Tales Worth Adventure (the flash 2D version where the hero is Questy that moves through a maze in each level) from the ActionScript codebase (retriewed by decompressing the original SWF file and stored in flash_decompress/scripts_no_assets_filtered). As the player you lay down items in the maze and press "Go!". The items influence Questy's movement and the player aims to complete the level by having Questy collect all Gems and the key and traverse the nextMap tile. This might involve having Questy activate levers to open intermediary doors and pick up axes to kill enemies, as well as avoid pitfalls and arrow traps. The overall world layout is a 2D grid with square tiles containing at most one item. The user places loot bags (or loot, or LB) that attract Questy's attention, and one-way gates (or OWG)  that close forever after Questy has walked through them.
 Loot bags and one-way gates may not be placed on the same tile. We shall first recreate the game with very basic graphics, then shall train an AI to play the game on its own.
 

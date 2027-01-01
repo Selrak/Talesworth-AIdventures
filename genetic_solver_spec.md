@@ -9,8 +9,8 @@ Quand une mesure du benchmark (`bench_solver.py`, 10 essais par niveau) confirme
 point, la mention *(hypothèse)* est remplacée par les niveaux où l'effet a été observé.
 
 Définitions utilisées par le benchmark :
-- **Niveaux valides** : les 33 niveaux originaux sauf 19, 25, 30, 33 (pas de sortie : coffre / dragon)
-  et 22, 32 (voleur non simulé), soit 27 niveaux.
+- **Niveaux valides** : les 33 niveaux originaux sauf 19, 25, 30, 33 (pas de sortie : coffre / dragon),
+  soit 29 niveaux. Les mesures antérieures au voleur en comptent 27 (sans 22 ni 32).
 - **Résolu** : le solveur renvoie un génome gagnant (sortie atteinte **et** gemme ramassée si le
   niveau en a une).
 - **Générations** : nombre de générations évaluées (indice de la génération gagnante + 1). Un échec
